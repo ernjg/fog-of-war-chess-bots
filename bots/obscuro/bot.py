@@ -50,7 +50,8 @@ FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
 class ObscuroAgent(Agent):
     def __init__(self, seed: int | None, max_states: int, move_time: float | None,
                  engine: Path | None = None, engine_count: int = 2, weigh_belief: bool = True,
-                 positions: Path | None = None, scan_every: bool = False):
+                 positions: Path | None = None, scan_every: bool = False,
+                 suicide_weight: float = 1.0):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -69,6 +70,8 @@ class ObscuroAgent(Agent):
         self.search_options: dict = {}
         if scan_every:
             self.search_options["every"] = True
+        if suicide_weight > 1.0:
+            self.search_options["suicide_weight"] = suicide_weight
         self.opponent_policy: OpponentPolicy | None = None
         self.policy_logged = (0, 0)      # its answered and asked counts at our last move
 
@@ -467,13 +470,16 @@ def main() -> None:
     parser.add_argument("--scan-every", action="store_true",
                         help="when the set has at most 256 positions, check every one of them "
                              "instead of only those that receive a draw")
+    parser.add_argument("--suicide-weight", type=float, default=1.0,
+                        help="how many times a position counts for a move that loses the king "
+                             "in it (default 1: no extra weight)")
     args = parser.parse_args()
     off = ("", "off", "none", "0")
     engine = None if args.stockfish.strip().lower() in off else Path(args.stockfish).expanduser().resolve()
     positions = None if args.positions.strip().lower() in off else Path(args.positions).expanduser().resolve()
     agent = ObscuroAgent(args.seed, args.max_states, args.move_time, engine, max(1, args.engines),
                          weigh_belief=not args.equal_odds, positions=positions,
-                         scan_every=args.scan_every)
+                         scan_every=args.scan_every, suicide_weight=args.suicide_weight)
     atexit.register(agent.close)
     run(agent)
 

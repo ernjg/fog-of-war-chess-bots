@@ -26,8 +26,8 @@ from fow.obscuro.engine import EnginePool, Job, cp_value  # noqa: E402
 from fow.obscuro.rules import side_to_move_wins  # noqa: E402
 from fow.obscuro.stockfish_search import (ATTACKED_WEIGHT, MAX_DEPTH, SCAN_STATES, WIN,  # noqa: E402
                                           classify, draw, engine_accepts, engine_fen,
-                                          king_capturable_after, no_safe_reply,
-                                          stockfish_search)
+                                          Evidence, king_capturable_after, no_safe_reply,
+                                          stockfish_search, weigh)
 from referee import FowBoard, fow_moves, observation  # noqa: E402
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_uci_engine.py"))]
@@ -343,6 +343,22 @@ def test_every_state_of_a_small_set_is_looked_at_when_asked() -> None:
     # A set too large to look at in full is drawn from as before.
     many = states * 20
     assert len(draw(many, [1.0, 2.0] * 130, random.Random(0), every=True)) <= SCAN_STATES
+
+
+def test_a_state_can_count_extra_for_a_move_that_loses_the_king_in_it() -> None:
+    # Ten states. Move 0 loses the king in the first, where the king is not attacked, and
+    # in the second, where it is. Move 1 is safe everywhere.
+    suicide = np.zeros((10, 2), dtype=bool)
+    suicide[0, 0] = suicide[1, 0] = True
+    attacked = np.zeros(10, dtype=bool)
+    attacked[1] = True
+    evidence = Evidence(attacked, suicide, attacked, suicide, np.zeros((10, 2)), 10, ())
+    _, risk = weigh(evidence, attacked_weight=6.0)
+    assert risk[0] == pytest.approx((1 + 6) / (9 + 6)) and risk[1] == 0
+    # With the switch, the first state counts six times too, for move 0 only. The attacked
+    # state is not counted any more than it was.
+    _, risk = weigh(evidence, attacked_weight=6.0, suicide_weight=6.0)
+    assert risk[0] == pytest.approx((6 + 6) / (8 + 6 + 6)) and risk[1] == 0
 
 
 def test_returns_none_when_it_has_nothing_to_go_on(start) -> None:

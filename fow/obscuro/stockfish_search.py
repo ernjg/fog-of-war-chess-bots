@@ -364,8 +364,8 @@ def _apply_fog_rules(root: _Root, our_moves: Sequence[chess.Move], values: np.nd
                 values[index] = DRAW
 
 
-def weigh(evidence: Evidence,
-          attacked_weight: float = ATTACKED_WEIGHT) -> tuple[np.ndarray, np.ndarray]:
+def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
+          suicide_weight: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
     """(value, risk) of each move from the evidence.
 
     Every state counts as often as it was drawn (once each, unless the belief has
@@ -375,6 +375,10 @@ def weigh(evidence: Evidence,
     average Stockfish value over the scored states in which the king survives it. With a
     weight of 1, and the scanned states being the scored ones, that is the plain mean
     with -1 where the king is lost.
+
+    ``suicide_weight`` above 1 makes a state in which a move loses the king count that
+    many times in that move's risk, when our king is not attacked there already (an
+    attacked state counts ``attacked_weight`` times for every move as it is).
     """
     scan_weight = np.where(evidence.scan_attacked, attacked_weight, 1.0)
     root_weight = np.where(evidence.root_attacked, attacked_weight, 1.0)
@@ -382,7 +386,12 @@ def weigh(evidence: Evidence,
         scan_weight = scan_weight * evidence.scan_count
     if evidence.root_count is not None:
         root_weight = root_weight * evidence.root_count
-    risk = scan_weight @ evidence.scan_suicide / scan_weight.sum()
+    if suicide_weight == 1.0:
+        risk = scan_weight @ evidence.scan_suicide / scan_weight.sum()
+    else:
+        extra = evidence.scan_suicide & ~evidence.scan_attacked[:, None]
+        by_move = scan_weight[:, None] * np.where(extra, suicide_weight, 1.0)  # (S, n)
+        risk = (by_move * evidence.scan_suicide).sum(axis=0) / by_move.sum(axis=0)
     safe = ~evidence.root_suicide
     count = root_weight @ safe
     total = root_weight @ np.where(safe, evidence.root_values, 0.0)
@@ -399,11 +408,12 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                      our_moves: Sequence[chess.Move], side: chess.Color, budget: float,
                      rng: random.Random, repeat_counts: Sequence[int] | None = None,
                      weights: Sequence[float] | None = None,
-                     every: bool = False) -> StockfishResult | None:
+                     every: bool = False, suicide_weight: float = 1.0) -> StockfishResult | None:
     """The move with the best value over sampled ``states``; see ``weigh`` for the value.
 
     ``weights`` is given when the belief has them (one per state) and None when its
-    states all count alike. ``every`` is a switch that is off by default; see ``draw``.
+    states all count alike. ``every`` and ``suicide_weight`` are switches that are off by
+    default; see ``draw`` and ``weigh``.
 
     None when it cannot say anything: no engine, no time, no state that fits our view, or
     no state the engine finished. The caller then falls back to the PCFR+ search.
@@ -412,7 +422,7 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                       weights, every)
     if evidence is None:
         return None
-    value, risk = weigh(evidence)
+    value, risk = weigh(evidence, suicide_weight=suicide_weight)
 
     # Choose: exact ties at random, and not the same shuffle again when winning.
     ranked = value + 1e-9 * np.array([rng.random() for _ in our_moves])
