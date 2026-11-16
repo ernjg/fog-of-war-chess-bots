@@ -203,8 +203,8 @@ class Evidence:
     root_count: np.ndarray | None = None  # (R,) the same for the scored states
 
 
-def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: random.Random
-         ) -> list[tuple[FowBoard, float]]:
+def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: random.Random,
+         every: bool = False) -> list[tuple[FowBoard, float]]:
     """The states to look at, each with the number of times it was drawn.
 
     Without weights (or with equal ones): every state once, in random order. With
@@ -212,11 +212,20 @@ def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: rando
     that a state's count is its fair share to within one; the states drawn most often
     come first. A state that holds a tenth of the weight is then looked at once and
     counted for a tenth of the draws, instead of being one voice among hundreds.
+
+    A state with less than one draw's share of the weight can go without a draw and is
+    then never looked at. With ``every``, a set of at most SCAN_STATES states is not
+    drawn from at all: every state is returned, counted by its exact share of the draws,
+    the heaviest first.
     """
     if (weights is None or len(weights) != len(states) or not states
             or max(weights) <= min(weights) * (1 + 1e-12)):
         return [(state, 1.0) for state in rng.sample(list(states), len(states))]
     order = rng.sample(range(len(states)), len(states))  # so that ties fall at random
+    if every and len(states) <= SCAN_STATES:
+        total = sum(max(weights[i], 0.0) for i in order)
+        order.sort(key=lambda i: -weights[i])  # stable: equal weights stay in random order
+        return [(states[i], SCAN_STATES * max(weights[i], 0.0) / total) for i in order]
     share = np.cumsum([max(weights[i], 0.0) for i in order])
     points = (rng.random() + np.arange(SCAN_STATES)) * share[-1] / SCAN_STATES
     counts = np.bincount(np.minimum(np.searchsorted(share, points, side="right"), len(order) - 1),
@@ -227,10 +236,11 @@ def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: rando
 
 def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[chess.Move],
            side: chess.Color, deadline: float, rng: random.Random,
-           weights: Sequence[float] | None = None) -> Evidence | None:
+           weights: Sequence[float] | None = None, every: bool = False) -> Evidence | None:
     """Scan sampled ``states`` for moves that lose the king and have Stockfish score as many
     as fit before ``deadline``. ``weights`` (one per state, optional) decide which states
-    are sampled and how much each counts. None when nothing usable came of it."""
+    are sampled and how much each counts; ``every`` is passed on to ``draw``. None when
+    nothing usable came of it."""
     start = time.monotonic()
     n_moves = len(our_moves)
     if pool.ready_count() == 0 or deadline - start < MIN_ENGINE_SECONDS:
@@ -240,7 +250,7 @@ def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[che
     scanned: list[tuple[FowBoard, MoveClasses]] = []
     counts: list[float] = []
     scan_until = start + SCAN_SHARE * (deadline - start)
-    for state, count in draw(states, weights, rng):
+    for state, count in draw(states, weights, rng, every):
         now = time.monotonic()
         if len(scanned) >= SCAN_STATES or now > deadline or (scanned and now > scan_until):
             break
@@ -388,17 +398,18 @@ def weigh(evidence: Evidence,
 def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                      our_moves: Sequence[chess.Move], side: chess.Color, budget: float,
                      rng: random.Random, repeat_counts: Sequence[int] | None = None,
-                     weights: Sequence[float] | None = None) -> StockfishResult | None:
+                     weights: Sequence[float] | None = None,
+                     every: bool = False) -> StockfishResult | None:
     """The move with the best value over sampled ``states``; see ``weigh`` for the value.
 
     ``weights`` is given when the belief has them (one per state) and None when its
-    states all count alike.
+    states all count alike. ``every`` is a switch that is off by default; see ``draw``.
 
     None when it cannot say anything: no engine, no time, no state that fits our view, or
     no state the engine finished. The caller then falls back to the PCFR+ search.
     """
     evidence = gather(pool, states, our_moves, side, time.monotonic() + budget - RESERVE, rng,
-                      weights)
+                      weights, every)
     if evidence is None:
         return None
     value, risk = weigh(evidence)

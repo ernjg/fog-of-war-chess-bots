@@ -330,6 +330,21 @@ def test_does_not_repeat_the_same_move_when_winning(start) -> None:
     assert again.move.uci() == "a1a7" and again.repeat_avoided
 
 
+def test_every_state_of_a_small_set_is_looked_at_when_asked() -> None:
+    # Twelve likely states and one that holds a billionth of the weight.
+    states = rook_states("h2", "h3", "h4", "h5", "h6", "g2", "g3", "g4", "g5", "g6", "f3", "f4", "b5")
+    weights = [1.0] * 12 + [1e-9]
+    drawn = draw(states, weights, random.Random(0))
+    assert len(drawn) == 12 and states[-1] not in [state for state, _ in drawn]  # it gets no draw
+    looked_at = draw(states, weights, random.Random(0), every=True)
+    assert len(looked_at) == 13 and looked_at[-1][0] is states[-1]  # heaviest first, it comes last
+    assert sum(count for _, count in looked_at) == pytest.approx(SCAN_STATES)
+    assert looked_at[-1][1] == pytest.approx(SCAN_STATES * 1e-9 / 12, rel=1e-6)
+    # A set too large to look at in full is drawn from as before.
+    many = states * 20
+    assert len(draw(many, [1.0, 2.0] * 130, random.Random(0), every=True)) <= SCAN_STATES
+
+
 def test_returns_none_when_it_has_nothing_to_go_on(start) -> None:
     state = rook_states("h5")[0]
     moves = fow_moves(state)

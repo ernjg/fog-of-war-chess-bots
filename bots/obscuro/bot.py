@@ -50,7 +50,7 @@ FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
 class ObscuroAgent(Agent):
     def __init__(self, seed: int | None, max_states: int, move_time: float | None,
                  engine: Path | None = None, engine_count: int = 2, weigh_belief: bool = True,
-                 positions: Path | None = None):
+                 positions: Path | None = None, scan_every: bool = False):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -64,6 +64,11 @@ class ObscuroAgent(Agent):
         self.engine_start_seconds = 0.0  # how long the engines took to start, for restarts
         self.engine_deaths = 0           # engine losses reported in the log so far
         self.weigh_belief = weigh_belief  # False: every unseen opponent move counts alike
+        # Switches for the Stockfish search, off by default (see main). Only the ones that
+        # are on are passed to it.
+        self.search_options: dict = {}
+        if scan_every:
+            self.search_options["every"] = True
         self.opponent_policy: OpponentPolicy | None = None
         self.policy_logged = (0, 0)      # its answered and asked counts at our last move
 
@@ -356,7 +361,7 @@ class ObscuroAgent(Agent):
             budget = deadline - time.monotonic()
             weights = self.belief.weights if self.belief.weighted else None
             result = stockfish_search(pool, self.belief.states, moves, self.side, budget,
-                                      self.rng, repeat_counts, weights)
+                                      self.rng, repeat_counts, weights, **self.search_options)
         except Exception:
             log("obscuro: stockfish search failed")
             traceback.print_exc(file=sys.stderr)
@@ -459,12 +464,16 @@ def main() -> None:
     parser.add_argument("--positions", default=os.environ.get("FOW_POSITIONS", str(DEFAULT_POSITIONS)),
                         help="position-set helper binary (default: $FOW_POSITIONS, else the one "
                              "build.sh makes); 'off' keeps the set in Python, capped at --max-states")
+    parser.add_argument("--scan-every", action="store_true",
+                        help="when the set has at most 256 positions, check every one of them "
+                             "instead of only those that receive a draw")
     args = parser.parse_args()
     off = ("", "off", "none", "0")
     engine = None if args.stockfish.strip().lower() in off else Path(args.stockfish).expanduser().resolve()
     positions = None if args.positions.strip().lower() in off else Path(args.positions).expanduser().resolve()
     agent = ObscuroAgent(args.seed, args.max_states, args.move_time, engine, max(1, args.engines),
-                         weigh_belief=not args.equal_odds, positions=positions)
+                         weigh_belief=not args.equal_odds, positions=positions,
+                         scan_every=args.scan_every)
     atexit.register(agent.close)
     run(agent)
 
