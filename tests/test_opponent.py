@@ -15,7 +15,7 @@ import chess  # noqa: E402
 
 from fow.obscuro.engine import EnginePool  # noqa: E402
 from fow.obscuro.opponent import (KING_MISS, OTHER, POLICY_SHARE, OpponentPolicy,  # noqa: E402
-                                  move_odds)
+                                  capture_bonuses, move_odds)
 from referee import FowBoard, fow_moves  # noqa: E402
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_uci_engine.py"))]
@@ -72,6 +72,39 @@ def test_fresh_policy_clears_the_engines_before_each_question(pool, monkeypatch)
     assert cleared == []
     (after,) = fresh([board], [len(fow_moves(board))])
     assert cleared == [1] and after == before  # the engines still answer, and the same
+
+
+def test_a_capture_bonus_grows_with_the_piece_taken() -> None:
+    # White can take a queen with a pawn, a pawn with a rook, or a pawn in passing.
+    board = FowBoard("4k3/8/8/1q1pP3/P7/8/7p/4K2R w - d6 0 1")
+    bonus = capture_bonuses(board, ["a4b5", "h1h2", "e5d6", "e1d1", "e5e6"], per_point=0.05)
+    assert bonus == pytest.approx({"a4b5": 0.45, "h1h2": 0.05, "e5d6": 0.05})  # quiet moves get none
+
+
+def test_a_capture_bonus_makes_the_capture_likelier_and_keeps_the_odds_whole() -> None:
+    values = {"take": 0.2, "quiet": 0.2, "worse": 0.0}
+    plain = move_odds(values, n_moves=4)
+    lifted = move_odds(values, n_moves=4, bonus={"take": 0.15})
+    assert plain["take"] == plain["quiet"]
+    assert lifted["take"] > plain["take"] and lifted["quiet"] < plain["quiet"]
+    assert sum(lifted[move] for move in values) + lifted[OTHER] == pytest.approx(1.0)
+    assert lifted[OTHER] > 0  # no move is ruled out
+
+
+def test_policy_with_a_capture_bonus_expects_the_capture_more(monkeypatch) -> None:
+    # The scripted engine is told that a quiet move is as good as taking the rook.
+    monkeypatch.setenv("FAKE_UCI", "")
+    monkeypatch.setenv("FAKE_UCI_SCORES", '{"e4d5": 50, "e1e2": 50}')
+    pool = EnginePool.start(FAKE, 2, time.monotonic() + 5)
+    try:
+        board = FowBoard("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1")
+        count = [len(fow_moves(board))]
+        (usual,) = OpponentPolicy(pool)([board], count)
+        (lifted,) = OpponentPolicy(pool, capture_bonus=0.05)([board], count)
+        assert usual is not None and lifted is not None
+        assert lifted["e4d5"] > usual["e4d5"] and lifted["e1e2"] < usual["e1e2"]
+    finally:
+        pool.close()
 
 
 def test_a_side_that_did_not_take_the_king_was_unlikely_to_be_able_to(pool) -> None:

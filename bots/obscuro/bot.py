@@ -51,7 +51,8 @@ class ObscuroAgent(Agent):
     def __init__(self, seed: int | None, max_states: int, move_time: float | None,
                  engine: Path | None = None, engine_count: int = 2, weigh_belief: bool = True,
                  positions: Path | None = None, scan_every: bool = False,
-                 suicide_weight: float = 1.0, fresh_policy: bool = False):
+                 suicide_weight: float = 1.0, fresh_policy: bool = False,
+                 capture_bonus: float = 0.0):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -72,7 +73,12 @@ class ObscuroAgent(Agent):
             self.search_options["every"] = True
         if suicide_weight > 1.0:
             self.search_options["suicide_weight"] = suicide_weight
-        self.fresh_policy = fresh_policy  # clear the engines' memory before the weights are asked
+        # Switches for the weights, off by default and passed on only when on.
+        self.policy_options: dict = {}
+        if fresh_policy:
+            self.policy_options["fresh"] = True  # clear the engines' memory before the weights are asked
+        if capture_bonus > 0.0:
+            self.policy_options["capture_bonus"] = capture_bonus
         self.opponent_policy: OpponentPolicy | None = None
         self.policy_logged = (0, 0)      # its answered and asked counts at our last move
 
@@ -204,8 +210,7 @@ class ObscuroAgent(Agent):
         if not self.weigh_belief or pool is None or pool.ready_count() == 0:
             return None
         if self.opponent_policy is None or self.opponent_policy.pool is not pool:
-            self.opponent_policy = (OpponentPolicy(pool, fresh=True) if self.fresh_policy
-                                    else OpponentPolicy(pool))
+            self.opponent_policy = OpponentPolicy(pool, **self.policy_options)
             self.policy_logged = (0, 0)
         self.opponent_policy.seconds = min(POLICY_SECONDS, POLICY_TIME_SHARE * self.move_seconds)
         return self.opponent_policy
@@ -477,6 +482,11 @@ def main() -> None:
                              "in it (default 1: no extra weight)")
     parser.add_argument("--fresh-policy", action="store_true",
                         help="clear the engines' memory before they rate the opponent's moves")
+    parser.add_argument("--capture-bonus", type=float, default=0.0,
+                        help="raise the value of an opponent's capture by this much for each "
+                             "point of the piece it takes, when its moves are rated "
+                             "(default 0: Stockfish's scores alone; 0.05 fits the arena's "
+                             "public replays)")
     args = parser.parse_args()
     off = ("", "off", "none", "0")
     engine = None if args.stockfish.strip().lower() in off else Path(args.stockfish).expanduser().resolve()
@@ -484,7 +494,7 @@ def main() -> None:
     agent = ObscuroAgent(args.seed, args.max_states, args.move_time, engine, max(1, args.engines),
                          weigh_belief=not args.equal_odds, positions=positions,
                          scan_every=args.scan_every, suicide_weight=args.suicide_weight,
-                         fresh_policy=args.fresh_policy)
+                         fresh_policy=args.fresh_policy, capture_bonus=args.capture_bonus)
     atexit.register(agent.close)
     run(agent)
 
