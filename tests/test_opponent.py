@@ -62,6 +62,18 @@ def test_policy_prefers_the_move_stockfish_prefers(pool) -> None:
     assert best.uci() == "e4d5" and table["e4d5"] > 0.8  # the scripted engine values the queen at 900
 
 
+def test_fresh_policy_clears_the_engines_before_each_question(pool, monkeypatch) -> None:
+    board = FowBoard(QUEEN_HANGS)
+    cleared = []
+    forget = pool.new_game
+    monkeypatch.setattr(pool, "new_game", lambda: (cleared.append(1), forget())[1])
+    usual, fresh = OpponentPolicy(pool), OpponentPolicy(pool, fresh=True)
+    (before,) = usual([board], [len(fow_moves(board))])
+    assert cleared == []
+    (after,) = fresh([board], [len(fow_moves(board))])
+    assert cleared == [1] and after == before  # the engines still answer, and the same
+
+
 def test_a_side_that_did_not_take_the_king_was_unlikely_to_be_able_to(pool) -> None:
     board = FowBoard("4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1")  # White to move could take the king
     moves = fow_moves(board)

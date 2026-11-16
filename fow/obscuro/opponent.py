@@ -62,9 +62,10 @@ def move_odds(values: dict[str, float], n_moves: int, temperature: float = POLIC
 class OpponentPolicy:
     """Asks the engines. Whatever goes wrong, a position simply gets no table."""
 
-    def __init__(self, pool: EnginePool, seconds: float = POLICY_SECONDS):
+    def __init__(self, pool: EnginePool, seconds: float = POLICY_SECONDS, fresh: bool = False):
         self.pool = pool
         self.seconds = seconds
+        self.fresh = fresh  # clear the engines' memory before asking, so the odds repeat
         self.asked = 0      # positions sent to the engines so far, for the log
         self.answered = 0
 
@@ -83,6 +84,8 @@ class OpponentPolicy:
         if not jobs or self.pool.ready_count() == 0:
             return tables
         self.asked += len(jobs)
+        if self.fresh:
+            self.pool.new_game()
         # One-ply searches take a fraction of a millisecond, so none is given a slice of
         # its own: each runs to its end, until the time for all of them is up.
         results = self.pool.run(jobs, time.monotonic() + self.seconds, self.seconds, self.seconds)
