@@ -46,6 +46,10 @@ DRAW = 0.0
 # move hardly depends on it there, and the weights judge a check from an unseen square as
 # ordinary chess would, a poor move if it can be blocked, when here it is a strong one.
 ATTACKED_WEIGHT = 6.0
+# For the blunder weight (see weigh): a move counts as a blunder on a state when its value
+# there is this far below the best move's. 0.3 is about the loss of a knight from a level
+# position.
+BLUNDER_DROP = 0.3
 WIN, LOSS = 1.0, -1.0
 
 
@@ -365,7 +369,8 @@ def _apply_fog_rules(root: _Root, our_moves: Sequence[chess.Move], values: np.nd
 
 
 def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
-          suicide_weight: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+          suicide_weight: float = 1.0, blunder_weight: float = 1.0,
+          blunder_drop: float = BLUNDER_DROP) -> tuple[np.ndarray, np.ndarray]:
     """(value, risk) of each move from the evidence.
 
     Every state counts as often as it was drawn (once each, unless the belief has
@@ -379,6 +384,13 @@ def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
     ``suicide_weight`` above 1 makes a state in which a move loses the king count that
     many times in that move's risk, when our king is not attacked there already (an
     attacked state counts ``attacked_weight`` times for every move as it is).
+
+    ``blunder_weight`` above 1 makes a scored state count that many times in a move's
+    average when the move is a blunder there: the king survives it, but its value is
+    ``blunder_drop`` or more below the best move's on that state. In lost local games
+    the turning move was most often one that gave up a piece to a piece we could not
+    see, and the capture that followed was possible in a tenth or more of the belief in
+    74 of 120 such moves: the plain average accepted that chance.
     """
     scan_weight = np.where(evidence.scan_attacked, attacked_weight, 1.0)
     root_weight = np.where(evidence.root_attacked, attacked_weight, 1.0)
@@ -393,8 +405,15 @@ def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
         by_move = scan_weight[:, None] * np.where(extra, suicide_weight, 1.0)  # (S, n)
         risk = (by_move * evidence.scan_suicide).sum(axis=0) / by_move.sum(axis=0)
     safe = ~evidence.root_suicide
-    count = root_weight @ safe
-    total = root_weight @ np.where(safe, evidence.root_values, 0.0)
+    if blunder_weight == 1.0:
+        count = root_weight @ safe
+        total = root_weight @ np.where(safe, evidence.root_values, 0.0)
+    else:
+        best = np.where(safe, evidence.root_values, -np.inf).max(axis=1)  # (R,)
+        blunder = safe & (best[:, None] - evidence.root_values >= blunder_drop)
+        by_move = root_weight[:, None] * np.where(blunder, blunder_weight, 1.0)  # (R, n)
+        count = (by_move * safe).sum(axis=0)
+        total = (by_move * np.where(safe, evidence.root_values, 0.0)).sum(axis=0)
     known = count > 0
     # A move that loses the king on every scored state, yet not on every scanned one, has
     # no value to go by. It gets the lowest value of the moves that do: not preferred to
@@ -408,12 +427,14 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                      our_moves: Sequence[chess.Move], side: chess.Color, budget: float,
                      rng: random.Random, repeat_counts: Sequence[int] | None = None,
                      weights: Sequence[float] | None = None,
-                     every: bool = False, suicide_weight: float = 1.0) -> StockfishResult | None:
+                     every: bool = False, suicide_weight: float = 1.0,
+                     blunder_weight: float = 1.0,
+                     blunder_drop: float = BLUNDER_DROP) -> StockfishResult | None:
     """The move with the best value over sampled ``states``; see ``weigh`` for the value.
 
     ``weights`` is given when the belief has them (one per state) and None when its
-    states all count alike. ``every`` and ``suicide_weight`` are switches that are off by
-    default; see ``draw`` and ``weigh``.
+    states all count alike. ``every``, ``suicide_weight`` and ``blunder_weight`` (with
+    ``blunder_drop``) are switches that are off by default; see ``draw`` and ``weigh``.
 
     None when it cannot say anything: no engine, no time, no state that fits our view, or
     no state the engine finished. The caller then falls back to the PCFR+ search.
@@ -422,7 +443,8 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                       weights, every)
     if evidence is None:
         return None
-    value, risk = weigh(evidence, suicide_weight=suicide_weight)
+    value, risk = weigh(evidence, suicide_weight=suicide_weight,
+                        blunder_weight=blunder_weight, blunder_drop=blunder_drop)
 
     # Choose: exact ties at random, and not the same shuffle again when winning.
     ranked = value + 1e-9 * np.array([rng.random() for _ in our_moves])

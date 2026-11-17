@@ -52,7 +52,8 @@ class ObscuroAgent(Agent):
                  engine: Path | None = None, engine_count: int = 2, weigh_belief: bool = True,
                  positions: Path | None = None, scan_every: bool = False,
                  suicide_weight: float = 1.0, fresh_policy: bool = False,
-                 capture_bonus: float = 0.0):
+                 capture_bonus: float = 0.0, blunder_weight: float = 1.0,
+                 blunder_drop: float | None = None):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -73,6 +74,10 @@ class ObscuroAgent(Agent):
             self.search_options["every"] = True
         if suicide_weight > 1.0:
             self.search_options["suicide_weight"] = suicide_weight
+        if blunder_weight > 1.0:
+            self.search_options["blunder_weight"] = blunder_weight
+            if blunder_drop is not None:
+                self.search_options["blunder_drop"] = blunder_drop
         # Switches for the weights, off by default and passed on only when on.
         self.policy_options: dict = {}
         if fresh_policy:
@@ -480,6 +485,12 @@ def main() -> None:
     parser.add_argument("--suicide-weight", type=float, default=1.0,
                         help="how many times a position counts for a move that loses the king "
                              "in it (default 1: no extra weight)")
+    parser.add_argument("--blunder-weight", type=float, default=1.0,
+                        help="how many times a position counts for a move that is a blunder "
+                             "in it, when the moves are averaged (default 1: no extra weight)")
+    parser.add_argument("--blunder-drop", type=float, default=None,
+                        help="how far below the best move a move's value must be on a "
+                             "position to count as a blunder there (default 0.3)")
     parser.add_argument("--fresh-policy", action="store_true",
                         help="clear the engines' memory before they rate the opponent's moves")
     parser.add_argument("--capture-bonus", type=float, default=0.0,
@@ -494,7 +505,8 @@ def main() -> None:
     agent = ObscuroAgent(args.seed, args.max_states, args.move_time, engine, max(1, args.engines),
                          weigh_belief=not args.equal_odds, positions=positions,
                          scan_every=args.scan_every, suicide_weight=args.suicide_weight,
-                         fresh_policy=args.fresh_policy, capture_bonus=args.capture_bonus)
+                         fresh_policy=args.fresh_policy, capture_bonus=args.capture_bonus,
+                         blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop)
     atexit.register(agent.close)
     run(agent)
 

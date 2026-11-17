@@ -361,6 +361,23 @@ def test_a_state_can_count_extra_for_a_move_that_loses_the_king_in_it() -> None:
     assert risk[0] == pytest.approx((6 + 6) / (8 + 6 + 6)) and risk[1] == 0
 
 
+def test_a_state_can_count_extra_for_a_move_that_blunders_in_it() -> None:
+    # Four states, no king in danger. Move 0 is good in three and gives up a piece in the
+    # fourth. Move 1 is a little worse than it everywhere else and never a blunder.
+    none = np.zeros((4, 2), dtype=bool)
+    values = np.array([[0.5, 0.15], [0.5, 0.15], [0.5, 0.15], [-0.8, 0.15]])
+    evidence = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
+    value, risk = weigh(evidence)
+    assert value[0] == pytest.approx(0.175) and value[0] > value[1] and not risk.any()
+    # With the switch the fourth state counts three times for move 0 and once for move 1.
+    value, _ = weigh(evidence, blunder_weight=3.0)
+    assert value[0] == pytest.approx((3 * 0.5 - 3 * 0.8) / 6) and value[1] == pytest.approx(0.15)
+    assert value[1] > value[0]
+    # A move that is only a little worse than the best is not a blunder.
+    value, _ = weigh(evidence, blunder_weight=3.0, blunder_drop=2.0)
+    assert value[0] == pytest.approx(0.175)
+
+
 def test_returns_none_when_it_has_nothing_to_go_on(start) -> None:
     state = rook_states("h5")[0]
     moves = fow_moves(state)
