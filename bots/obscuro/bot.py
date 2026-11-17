@@ -53,7 +53,7 @@ class ObscuroAgent(Agent):
                  positions: Path | None = None, scan_every: bool = False,
                  suicide_weight: float = 1.0, fresh_policy: bool = False,
                  capture_bonus: float = 0.0, blunder_weight: float = 1.0,
-                 blunder_drop: float | None = None):
+                 blunder_drop: float | None = None, hang_penalty: float = 0.0):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -78,6 +78,8 @@ class ObscuroAgent(Agent):
             self.search_options["blunder_weight"] = blunder_weight
             if blunder_drop is not None:
                 self.search_options["blunder_drop"] = blunder_drop
+        if hang_penalty > 0:
+            self.search_options["hang_penalty"] = hang_penalty
         # Switches for the weights, off by default and passed on only when on.
         self.policy_options: dict = {}
         if fresh_policy:
@@ -491,6 +493,10 @@ def main() -> None:
     parser.add_argument("--blunder-drop", type=float, default=None,
                         help="how far below the best move a move's value must be on a "
                              "position to count as a blunder there (default 0.3)")
+    parser.add_argument("--hang-penalty", type=float, default=0.0,
+                        help="lower the value of a piece move by this much times the share "
+                             "of likely positions in which the piece can be taken at a "
+                             "loss (default 0: no penalty)")
     parser.add_argument("--fresh-policy", action="store_true",
                         help="clear the engines' memory before they rate the opponent's moves")
     parser.add_argument("--capture-bonus", type=float, default=0.0,
@@ -506,7 +512,8 @@ def main() -> None:
                          weigh_belief=not args.equal_odds, positions=positions,
                          scan_every=args.scan_every, suicide_weight=args.suicide_weight,
                          fresh_policy=args.fresh_policy, capture_bonus=args.capture_bonus,
-                         blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop)
+                         blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop,
+                         hang_penalty=args.hang_penalty)
     atexit.register(agent.close)
     run(agent)
 

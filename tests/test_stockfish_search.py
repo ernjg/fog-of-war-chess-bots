@@ -27,7 +27,7 @@ from fow.obscuro.rules import side_to_move_wins  # noqa: E402
 from fow.obscuro.stockfish_search import (ATTACKED_WEIGHT, MAX_DEPTH, SCAN_STATES, WIN,  # noqa: E402
                                           classify, draw, engine_accepts, engine_fen,
                                           Evidence, king_capturable_after, no_safe_reply,
-                                          stockfish_search, weigh)
+                                          hangs, stockfish_search, weigh)
 from referee import FowBoard, fow_moves, observation  # noqa: E402
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_uci_engine.py"))]
@@ -376,6 +376,47 @@ def test_a_state_can_count_extra_for_a_move_that_blunders_in_it() -> None:
     # A move that is only a little worse than the best is not a blunder.
     value, _ = weigh(evidence, blunder_weight=3.0, blunder_drop=2.0)
     assert value[0] == pytest.approx(0.175)
+
+
+def test_a_piece_hangs_where_it_can_be_taken_at_a_loss() -> None:
+    def hang(fen: str, uci: str) -> bool:
+        return hangs(chess.Board(fen), chess.Move.from_uci(uci))
+
+    bishop_waits = "4k3/8/8/8/8/2b5/8/R5K1 w - - 0 1"         # a black bishop covers a5
+    assert hang(bishop_waits, "a1a5")                          # the rook is simply lost
+    assert not hang(bishop_waits, "a1a4")                      # the bishop does not reach a4
+    # Guarded by a pawn, it is still a rook for a bishop.
+    assert hang("3bk3/8/8/8/1P6/8/8/R5K1 w - - 0 1", "a1a5")
+    # A rook that takes a rook and is guarded loses nothing when it is taken back.
+    assert not hang("r3k3/8/8/r7/1P6/8/8/R5K1 w - - 0 1", "a1a5")
+    # A knight that a pawn can take hangs, guarded or not. One a bishop can take does not
+    # when we take back. Pawns and the king are not looked at.
+    assert hang("4k3/8/8/8/p7/8/P7/N5K1 w - - 0 1", "a1b3")
+    assert not hang("4k3/8/4b3/8/8/8/P7/N5K1 w - - 0 1", "a1b3")
+    assert not hang("4k3/8/8/8/1p6/8/P7/6K1 w - - 0 1", "a2a3")
+    # The square the rook leaves no longer shields it from the rook behind it.
+    assert hang("r3k3/8/8/R7/8/8/8/6K1 w - - 0 1", "a5a3")
+    # Only a king could take, and the square is guarded: the king would be captured.
+    assert not hang("8/8/8/1k6/8/8/8/R2Q2K1 w - - 0 1", "a1a4")
+    assert hang("8/8/8/1k6/8/8/8/R5K1 w - - 0 1", "a1a4")      # unguarded, the king takes it
+
+
+def test_a_hang_penalty_lowers_a_move_by_the_share_of_states_where_it_hangs() -> None:
+    # Four scanned states, no king in danger. Move 0 is the better move on the average
+    # and hangs its piece in one state of the four. Move 1 never does.
+    none = np.zeros((4, 2), dtype=bool)
+    values = np.array([[0.5, 0.15], [0.5, 0.15], [0.5, 0.15], [-0.8, 0.15]])
+    hang = np.array([[False, False], [False, False], [False, False], [True, False]])
+    evidence = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, (),
+                        scan_hang=hang)
+    value, _ = weigh(evidence)
+    assert value[0] == pytest.approx(0.175) and value[0] > value[1]  # off: the plain mean
+    value, _ = weigh(evidence, hang_penalty=1.0)
+    assert value[0] == pytest.approx(0.175 - 0.25) and value[1] == pytest.approx(0.15)
+    assert value[1] > value[0]
+    # Evidence gathered without the hang scan is weighed as before.
+    plain = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
+    assert weigh(plain, hang_penalty=1.0)[0][0] == pytest.approx(0.175)
 
 
 def test_returns_none_when_it_has_nothing_to_go_on(start) -> None:

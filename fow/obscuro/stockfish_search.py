@@ -50,6 +50,11 @@ ATTACKED_WEIGHT = 6.0
 # there is this far below the best move's. 0.3 is about the loss of a knight from a level
 # position.
 BLUNDER_DROP = 0.3
+# For the hang penalty (see hangs and weigh): the pieces it looks at, what the pieces are
+# worth in points, and the loss in points from which a move counts as hanging the piece.
+HANG_PIECES = (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+PIECE_POINTS = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
+HANG_LOSS = 2
 WIN, LOSS = 1.0, -1.0
 
 
@@ -112,6 +117,34 @@ def classify(board: FowBoard, moves: Sequence[chess.Move]) -> MoveClasses | None
         else:
             suicide.append(index)
     return MoveClasses(tuple(legal), tuple(suicide), tuple(fow_only))
+
+
+def hangs(board: chess.Board, move: chess.Move) -> bool:
+    """Whether ``move`` puts a piece where the opponent can take it at a loss.
+
+    Pawns and the king are not looked at. Counted in points, on this position alone: the
+    piece moved, less what it captures, less the cheapest piece that can take it if one
+    of ours can take back. A loss of HANG_LOSS points or more is a hang, so a rook that a
+    bishop can take is one even when we take back, and a rook for a rook is not. A king
+    that could only take a guarded piece does not count, since it would be captured
+    itself.
+    """
+    piece = board.piece_type_at(move.from_square)
+    if piece not in HANG_PIECES:
+        return False
+    side, target = board.turn, move.to_square
+    origin_bit, target_bit = chess.BB_SQUARES[move.from_square], chess.BB_SQUARES[target]
+    occupied = (board.occupied & ~origin_bit) | target_bit  # the board after the move
+    takers = board.attackers_mask(not side, target, occupied) & ~target_bit
+    if not takers:
+        return False
+    loss = PIECE_POINTS[piece] - PIECE_POINTS.get(board.piece_type_at(target), 0)
+    if board.attackers_mask(side, target, occupied) & ~origin_bit:  # we can take back
+        cheapest = min(board.piece_type_at(square) for square in chess.scan_forward(takers))
+        if cheapest == chess.KING:
+            return False
+        loss -= PIECE_POINTS[cheapest]
+    return loss >= HANG_LOSS
 
 
 def no_safe_reply(board: FowBoard) -> bool:
@@ -205,6 +238,7 @@ class Evidence:
     depths: tuple[int, ...]    # search depth completed on each state that had legal moves
     scan_count: np.ndarray | None = None  # (S,) times each scanned state was drawn; None: once each
     root_count: np.ndarray | None = None  # (R,) the same for the scored states
+    scan_hang: np.ndarray | None = None   # (S, n) the move hangs the piece it moves there; None: not looked at
 
 
 def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: random.Random,
@@ -240,11 +274,13 @@ def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: rando
 
 def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[chess.Move],
            side: chess.Color, deadline: float, rng: random.Random,
-           weights: Sequence[float] | None = None, every: bool = False) -> Evidence | None:
+           weights: Sequence[float] | None = None, every: bool = False,
+           hang: bool = False) -> Evidence | None:
     """Scan sampled ``states`` for moves that lose the king and have Stockfish score as many
     as fit before ``deadline``. ``weights`` (one per state, optional) decide which states
-    are sampled and how much each counts; ``every`` is passed on to ``draw``. None when
-    nothing usable came of it."""
+    are sampled and how much each counts; ``every`` is passed on to ``draw``. With ``hang``
+    the scan also notes the moves that hang the piece they move on each state (see ``hangs``).
+    None when nothing usable came of it."""
     start = time.monotonic()
     n_moves = len(our_moves)
     if pool.ready_count() == 0 or deadline - start < MIN_ENGINE_SECONDS:
@@ -269,6 +305,9 @@ def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[che
         scan_suicide[row, list(classes.suicide)] = True
     scan_attacked = np.array([state.is_check() for state, _ in scanned])
     scan_count = np.array(counts)
+    scan_hang = None
+    if hang:
+        scan_hang = np.array([[hangs(state, move) for move in our_moves] for state, _ in scanned])
 
     # 2. Have Stockfish score the first of those states, as many as the time allows.
     engine_seconds = deadline - time.monotonic()
@@ -330,7 +369,8 @@ def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[che
     if len(use) == 0 or (scan_suicide[kept].all() and not scan_suicide.all()):
         return None
     return Evidence(scan_attacked, scan_suicide, scan_attacked[kept], scan_suicide[kept],
-                    values[use], len(roots), tuple(depths), scan_count, scan_count[kept])
+                    values[use], len(roots), tuple(depths), scan_count, scan_count[kept],
+                    scan_hang)
 
 
 def _apply_fog_rules(root: _Root, our_moves: Sequence[chess.Move], values: np.ndarray) -> None:
@@ -370,7 +410,8 @@ def _apply_fog_rules(root: _Root, our_moves: Sequence[chess.Move], values: np.nd
 
 def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
           suicide_weight: float = 1.0, blunder_weight: float = 1.0,
-          blunder_drop: float = BLUNDER_DROP) -> tuple[np.ndarray, np.ndarray]:
+          blunder_drop: float = BLUNDER_DROP,
+          hang_penalty: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     """(value, risk) of each move from the evidence.
 
     Every state counts as often as it was drawn (once each, unless the belief has
@@ -391,6 +432,12 @@ def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
     the turning move was most often one that gave up a piece to a piece we could not
     see, and the capture that followed was possible in a tenth or more of the belief in
     74 of 120 such moves: the plain average accepted that chance.
+
+    ``hang_penalty`` above 0 lowers a move's value by that much times the weighted share
+    of scanned states in which the move hangs the piece it moves (see ``hangs``). It is
+    a narrower rule than the blunder weight: it looks at one kind of mistake only, and
+    at every scanned state instead of the scored ones alone. It needs the evidence to
+    have been gathered with ``hang``.
     """
     scan_weight = np.where(evidence.scan_attacked, attacked_weight, 1.0)
     root_weight = np.where(evidence.root_attacked, attacked_weight, 1.0)
@@ -420,7 +467,10 @@ def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
     # any of them, but not written off as a certain loss either.
     unknown = float(np.min(total[known] / count[known])) if known.any() else LOSS
     when_safe = np.where(known, total / np.maximum(count, 1e-12), unknown)
-    return -risk + (1.0 - risk) * when_safe, risk
+    value = -risk + (1.0 - risk) * when_safe
+    if hang_penalty > 0 and evidence.scan_hang is not None:
+        value = value - hang_penalty * (scan_weight @ evidence.scan_hang / scan_weight.sum())
+    return value, risk
 
 
 def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
@@ -429,22 +479,25 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                      weights: Sequence[float] | None = None,
                      every: bool = False, suicide_weight: float = 1.0,
                      blunder_weight: float = 1.0,
-                     blunder_drop: float = BLUNDER_DROP) -> StockfishResult | None:
+                     blunder_drop: float = BLUNDER_DROP,
+                     hang_penalty: float = 0.0) -> StockfishResult | None:
     """The move with the best value over sampled ``states``; see ``weigh`` for the value.
 
     ``weights`` is given when the belief has them (one per state) and None when its
-    states all count alike. ``every``, ``suicide_weight`` and ``blunder_weight`` (with
-    ``blunder_drop``) are switches that are off by default; see ``draw`` and ``weigh``.
+    states all count alike. ``every``, ``suicide_weight``, ``blunder_weight`` (with
+    ``blunder_drop``) and ``hang_penalty`` are switches that are off by default; see
+    ``draw`` and ``weigh``.
 
     None when it cannot say anything: no engine, no time, no state that fits our view, or
     no state the engine finished. The caller then falls back to the PCFR+ search.
     """
     evidence = gather(pool, states, our_moves, side, time.monotonic() + budget - RESERVE, rng,
-                      weights, every)
+                      weights, every, hang=hang_penalty > 0)
     if evidence is None:
         return None
     value, risk = weigh(evidence, suicide_weight=suicide_weight,
-                        blunder_weight=blunder_weight, blunder_drop=blunder_drop)
+                        blunder_weight=blunder_weight, blunder_drop=blunder_drop,
+                        hang_penalty=hang_penalty)
 
     # Choose: exact ties at random, and not the same shuffle again when winning.
     ranked = value + 1e-9 * np.array([rng.random() for _ in our_moves])
