@@ -419,6 +419,24 @@ def test_a_hang_penalty_lowers_a_move_by_the_share_of_states_where_it_hangs() ->
     assert weigh(plain, hang_penalty=1.0)[0][0] == pytest.approx(0.175)
 
 
+def test_a_style_preference_is_added_to_each_moves_value_before_the_choice(start) -> None:
+    states = rook_states("h3", "h4", "h5")
+    moves = fow_moves(states[0])
+    plain = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0))
+    best = moves.index(plain.move)
+    same = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0), style=[0.0] * len(moves))
+    assert same.move == plain.move and same.values == pytest.approx(plain.values)
+    # A small step against the best move leaves it best while it is clearly ahead of the
+    # rest, and a large one passes the choice to another move.
+    style = [0.0] * len(moves)
+    style[best] = -3.0
+    moved = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0), style=style)
+    assert moved.move != plain.move
+    assert moved.values[best] == pytest.approx(plain.values[best] - 3.0)
+    others = [i for i in range(len(moves)) if i != best]
+    assert [moved.values[i] for i in others] == pytest.approx([plain.values[i] for i in others])
+
+
 def test_returns_none_when_it_has_nothing_to_go_on(start) -> None:
     state = rook_states("h5")[0]
     moves = fow_moves(state)

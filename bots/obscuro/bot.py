@@ -30,6 +30,7 @@ from fow.obscuro.opponent import POLICY_SECONDS, OpponentPolicy  # noqa: E402
 from fow.obscuro.position_set import MAX_STATES as FULL_SET_STATES, PositionSet  # noqa: E402
 from fow.obscuro.search import move_budget, own_placement, search  # noqa: E402
 from fow.obscuro.stockfish_search import stockfish_search  # noqa: E402
+from fow.obscuro.style import StyleNet, ViewMemory  # noqa: E402
 from fow.protocol import Agent, log, run  # noqa: E402
 from uniform_random import ObservationTracker, candidates  # noqa: E402  (starter kit)
 
@@ -41,6 +42,7 @@ MIN_BELIEF_STATES = 128       # the belief is not cut below this to save time
 POLICY_TIME_SHARE = 0.15      # of a move's time, at most, for judging the opponent's moves
 DEFAULT_ENGINE = _HERE / "stockfish" / "src" / "stockfish"  # where build.sh leaves it
 DEFAULT_POSITIONS = _HERE / "positions"                     # and the position-set helper
+DEFAULT_STYLE = _HERE / "style.npz"                         # the style network's weights, if any
 ENGINE_START_SECONDS = 8.0    # the arena allows 15 s before "ready"
 ENGINE_RESTART_SECONDS = 3.0  # at most, on our clock, to replace an engine that died
 FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
@@ -53,7 +55,8 @@ class ObscuroAgent(Agent):
                  positions: Path | None = None, scan_every: bool = False,
                  suicide_weight: float = 1.0, fresh_policy: bool = False,
                  capture_bonus: float = 0.0, blunder_weight: float = 1.0,
-                 blunder_drop: float | None = None, hang_penalty: float = 0.0):
+                 blunder_drop: float | None = None, hang_penalty: float = 0.0,
+                 style_net: Path | None = None, style_weight: float = 0.0):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -88,6 +91,17 @@ class ObscuroAgent(Agent):
             self.policy_options["capture_bonus"] = capture_bonus
         self.opponent_policy: OpponentPolicy | None = None
         self.policy_logged = (0, 0)      # its answered and asked counts at our last move
+        # A learned move preference that separates near-ties in the Stockfish search, off
+        # by default. Without its weights the bot plays as if the switch were off.
+        self.style_weight = style_weight
+        self.style_net: StyleNet | None = None
+        self.style: ViewMemory | None = None  # what the network is shown, kept per game
+        if style_weight > 0 and style_net is not None:
+            try:
+                self.style_net = StyleNet(style_net)
+            except Exception:
+                log(f"obscuro: no style network at {style_net}; playing without it")
+                traceback.print_exc(file=sys.stderr)
 
     def reset(self, color: bool, base: float, inc: float) -> None:
         self.side = color
@@ -103,7 +117,9 @@ class ObscuroAgent(Agent):
         # Where our pieces have stood: at the start and after each move of ours, with the
         # number of times. A position can only repeat if they stand as they did before.
         self.stood: Counter[str] = Counter()
-        log(f"obscuro: playing {'white' if color else 'black'} at {base:g}+{inc:g}")
+        self.style = ViewMemory(color) if self.style_net is not None else None
+        log(f"obscuro: playing {'white' if color else 'black'} at {base:g}+{inc:g}"
+            + (f", style preference weight {self.style_weight:g}" if self.style is not None else ""))
         self.close()
         self.belief = self._new_belief(color)
         self.pool = self._start_engines()
@@ -190,6 +206,11 @@ class ObscuroAgent(Agent):
     def observe(self, obs: str) -> None:
         started = time.monotonic()
         self.tracker.observe(obs)
+        if self.style is not None:
+            try:
+                self.style.observe(obs)
+            except Exception:
+                self._drop_style()
         to_move = chess.WHITE if self.plies % 2 == 0 else chess.BLACK
         if self.plies == 0:
             self.stood[own_placement(obs, self.side)] += 1  # the starting position counts too
@@ -261,6 +282,11 @@ class ObscuroAgent(Agent):
                 traceback.print_exc(file=sys.stderr)
                 move = self._fallback_move(moves)
         self.stood[own_placement(self.tracker.current, self.side, move)] += 1
+        if self.style is not None:
+            try:
+                self.style.note_move(move, self.tracker.current)
+            except Exception:
+                self._drop_style()
         self.tracker.record_move(move)
         self.last_move = move
         return move.uci()
@@ -377,8 +403,12 @@ class ObscuroAgent(Agent):
                 return None
             budget = deadline - time.monotonic()
             weights = self.belief.weights if self.belief.weighted else None
+            options = self.search_options
+            preference = self._style_preference(moves)
+            if preference is not None:
+                options = {**options, "style": preference}
             result = stockfish_search(pool, self.belief.states, moves, self.side, budget,
-                                      self.rng, repeat_counts, weights, **self.search_options)
+                                      self.rng, repeat_counts, weights, **options)
         except Exception:
             log("obscuro: stockfish search failed")
             traceback.print_exc(file=sys.stderr)
@@ -398,6 +428,23 @@ class ObscuroAgent(Agent):
             f"belief_update={spent:.2f}s" + self._policy_note()
             + (" repeat_avoided" if result.repeat_avoided else ""))
         return result.move
+
+    def _style_preference(self, moves: list[chess.Move]) -> list[float] | None:
+        """What the style network takes off each move's value: nothing for its favourite,
+        more for each move it finds less likely. None when the switch is off or fails."""
+        if self.style is None:
+            return None
+        try:
+            return [self.style_weight * float(p) for p in self.style_net.preferences(self.style, moves)]
+        except Exception:
+            self._drop_style()
+            return None
+
+    def _drop_style(self) -> None:
+        """The style preference failed: play the rest of the game without it."""
+        log("obscuro: style preference failed, playing on without it")
+        traceback.print_exc(file=sys.stderr)
+        self.style = None
 
     def _policy_note(self) -> str:
         """For the log: of the positions the opponent policy was asked about since our
@@ -504,6 +551,12 @@ def main() -> None:
                              "point of the piece it takes, when its moves are rated "
                              "(default 0: Stockfish's scores alone; 0.05 fits the arena's "
                              "public replays)")
+    parser.add_argument("--style-weight", type=float, default=0.0,
+                        help="lower a move's value by this much for each step (natural log "
+                             "of the odds) the style network finds it less likely than its "
+                             "favourite (default 0: the network is not used)")
+    parser.add_argument("--style-net", default=str(DEFAULT_STYLE),
+                        help="the style network's weights, used when --style-weight is above 0")
     args = parser.parse_args()
     off = ("", "off", "none", "0")
     engine = None if args.stockfish.strip().lower() in off else Path(args.stockfish).expanduser().resolve()
@@ -513,7 +566,9 @@ def main() -> None:
                          scan_every=args.scan_every, suicide_weight=args.suicide_weight,
                          fresh_policy=args.fresh_policy, capture_bonus=args.capture_bonus,
                          blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop,
-                         hang_penalty=args.hang_penalty)
+                         hang_penalty=args.hang_penalty,
+                         style_net=Path(args.style_net).expanduser().resolve(),
+                         style_weight=args.style_weight)
     atexit.register(agent.close)
     run(agent)
 

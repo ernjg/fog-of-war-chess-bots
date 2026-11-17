@@ -480,13 +480,16 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                      every: bool = False, suicide_weight: float = 1.0,
                      blunder_weight: float = 1.0,
                      blunder_drop: float = BLUNDER_DROP,
-                     hang_penalty: float = 0.0) -> StockfishResult | None:
+                     hang_penalty: float = 0.0,
+                     style: Sequence[float] | None = None) -> StockfishResult | None:
     """The move with the best value over sampled ``states``; see ``weigh`` for the value.
 
     ``weights`` is given when the belief has them (one per state) and None when its
     states all count alike. ``every``, ``suicide_weight``, ``blunder_weight`` (with
     ``blunder_drop``) and ``hang_penalty`` are switches that are off by default; see
-    ``draw`` and ``weigh``.
+    ``draw`` and ``weigh``. ``style``, also off by default, is one number per move (zero or
+    below) that is added to its value before the choice: a learned preference that
+    separates moves of nearly the same value (see ``fow.obscuro.style``).
 
     None when it cannot say anything: no engine, no time, no state that fits our view, or
     no state the engine finished. The caller then falls back to the PCFR+ search.
@@ -498,6 +501,8 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
     value, risk = weigh(evidence, suicide_weight=suicide_weight,
                         blunder_weight=blunder_weight, blunder_drop=blunder_drop,
                         hang_penalty=hang_penalty)
+    if style is not None:
+        value = value + np.asarray(style, dtype=float)
 
     # Choose: exact ties at random, and not the same shuffle again when winning.
     ranked = value + 1e-9 * np.array([rng.random() for _ in our_moves])
