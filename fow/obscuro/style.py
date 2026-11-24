@@ -96,7 +96,9 @@ class ViewMemory:
         out[42 + seen[seen > 0] - 1, squares[seen > 0]] = 1.0
         out[48] = np.minimum(np.where(hidden, self.age, 0) / 20.0, 1.0)
         out[49] = min(min((self.frames + 1) // 2, 255) / 60.0, 1.0)
-        out[50:56] = (np.array(self.counts, dtype=np.float32) / COUNT_SCALE)[:, None]
+        # Never below zero: a capture of a promoted piece would take a count there, and the
+        # training sets, which count the pieces that really exist, never went below it.
+        out[50:56] = (np.maximum(np.array(self.counts, dtype=np.float32), 0.0) / COUNT_SCALE)[:, None]
         return out.reshape(PLANES, 8, 8)
 
 

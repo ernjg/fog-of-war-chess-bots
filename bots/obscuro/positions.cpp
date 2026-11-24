@@ -471,7 +471,8 @@ struct Set {
     size_t cap = 100000;         // the most states kept
     double head_share = 0.75;    // of a set that is cut down, the part kept by weight
     std::vector<Pos> states;
-    std::vector<double> weights;
+    std::vector<double> weights;  // from the opponent policy, carried from parent to child
+    std::vector<double> prior;    // the belief net's factor on each state for this turn (empty: 1), not carried
     bool exact = true;           // false once the cap or the clock may have dropped the true position
     bool weighted = false;       // true once an opponent policy has told the states apart
     unsigned fullmove = 1;
@@ -488,6 +489,9 @@ struct Set {
 };
 
 static Set S;
+
+// A state's weight as the set is read: the policy's weight times the net's factor, if any.
+static inline double weight_of(size_t i) { return S.prior.empty() ? S.weights[i] : S.weights[i] * S.prior[i]; }
 typedef std::chrono::steady_clock Clock;
 static inline double ms_since(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -512,7 +516,7 @@ static void expand(const View& view, bool own, Move own_move, double budget_ms) 
     std::vector<uint32_t> order(n_states);
     std::iota(order.begin(), order.end(), 0u);
     if (S.weighted)
-        std::stable_sort(order.begin(), order.end(), [](uint32_t a, uint32_t b) { return S.weights[a] > S.weights[b]; });
+        std::stable_sort(order.begin(), order.end(), [](uint32_t a, uint32_t b) { return weight_of(a) > weight_of(b); });
     size_t room = std::max<size_t>(4 * S.cap, 50000);
     Index index;
     index.reset(std::min(room, n_states * 4));
@@ -547,32 +551,39 @@ static void expand(const View& view, bool own, Move own_move, double budget_ms) 
 static void cut(size_t size) {
     size_t n = S.states.size();
     if (n <= size) return;
-    double low = *std::min_element(S.weights.begin(), S.weights.end());
-    double high = *std::max_element(S.weights.begin(), S.weights.end());
+    double low = weight_of(0), high = weight_of(0);
+    for (size_t i = 1; i < n; ++i) { low = std::min(low, weight_of(i)); high = std::max(high, weight_of(i)); }
     std::vector<uint32_t> order(n);
     std::iota(order.begin(), order.end(), 0u);
     for (size_t i = n - 1; i > 0; --i) std::swap(order[i], order[S.rng.below(i + 1)]);
     std::vector<Pos> states;
-    std::vector<double> weights;
+    std::vector<double> weights, prior;
     states.reserve(size);
     weights.reserve(size);
+    bool factors = !S.prior.empty();
+    auto keep = [&](uint32_t i, double scale) {
+        states.push_back(S.states[i]);
+        weights.push_back(S.weights[i] * scale);
+        if (factors) prior.push_back(S.prior[i]);
+    };
     if (high <= low * (1 + 1e-12)) {
-        for (size_t i = 0; i < size; ++i) { states.push_back(S.states[order[i]]); weights.push_back(S.weights[order[i]]); }
+        for (size_t i = 0; i < size; ++i) keep(order[i], 1.0);
     } else {
-        std::stable_sort(order.begin(), order.end(), [](uint32_t a, uint32_t b) { return S.weights[a] > S.weights[b]; });
+        std::stable_sort(order.begin(), order.end(), [](uint32_t a, uint32_t b) { return weight_of(a) > weight_of(b); });
         size_t head = (size_t)(S.head_share * (double)size), drawn = size - head, tail = n - head;
-        for (size_t i = 0; i < head; ++i) { states.push_back(S.states[order[i]]); weights.push_back(S.weights[order[i]]); }
+        for (size_t i = 0; i < head; ++i) keep(order[i], 1.0);
         for (size_t i = 0; i < drawn; ++i) std::swap(order[head + i], order[head + i + S.rng.below(tail - i)]);
         double scale = (double)tail / (double)std::max<size_t>(drawn, 1);
-        for (size_t i = 0; i < drawn; ++i) { states.push_back(S.states[order[head + i]]); weights.push_back(S.weights[order[head + i]] * scale); }
+        for (size_t i = 0; i < drawn; ++i) keep(order[head + i], scale);
     }
     S.states.swap(states);
     S.weights.swap(weights);
+    S.prior.swap(prior);
 }
 
 static double effective_size() {
     double sum = 0, squares = 0;
-    for (double w : S.weights) { sum += w; squares += w * w; }
+    for (size_t i = 0; i < S.weights.size(); ++i) { double w = weight_of(i); sum += w; squares += w * w; }
     return squares > 0 ? sum * sum / squares : 0.0;
 }
 
@@ -595,6 +606,7 @@ static void adopt(std::vector<double>& weights, int mover) {
     if (S.cut_short) S.exact = false;
     S.states.swap(S.kids);
     S.weights.swap(weights);
+    S.prior.clear();  // the net's factors were for the states before this move
     if (mover == BLACK) ++S.fullmove;
     if (S.states.size() > S.cap) { S.exact = false; cut(S.cap); }
     report("ok", S.states.size(), parents, kids);
@@ -643,8 +655,8 @@ static void sample(size_t n, std::vector<std::pair<uint32_t, double>>& out) {
     size_t size = S.states.size();
     out.clear();
     if (!size || !n) return;
-    double low = *std::min_element(S.weights.begin(), S.weights.end());
-    double high = *std::max_element(S.weights.begin(), S.weights.end());
+    double low = weight_of(0), high = weight_of(0);
+    for (size_t i = 1; i < size; ++i) { low = std::min(low, weight_of(i)); high = std::max(high, weight_of(i)); }
     std::vector<uint32_t> order(size);
     std::iota(order.begin(), order.end(), 0u);
     for (size_t i = size - 1; i > 0; --i) std::swap(order[i], order[S.rng.below(i + 1)]);
@@ -653,11 +665,11 @@ static void sample(size_t n, std::vector<std::pair<uint32_t, double>>& out) {
         return;
     }
     double total = 0;
-    for (double w : S.weights) total += std::max(w, 0.0);
+    for (size_t i = 0; i < size; ++i) total += std::max(weight_of(i), 0.0);
     double step = total / (double)n, offset = S.rng.uniform(), reached = 0;
     size_t next = 0;  // the draws are at (offset + 0, 1, 2, ...) * step
     for (size_t i = 0; i < size; ++i) {
-        reached += std::max(S.weights[order[i]], 0.0);
+        reached += std::max(weight_of(order[i]), 0.0);
         double count = 0;
         while (next < n && (offset + (double)next) * step < reached) { ++count; ++next; }
         if (i + 1 == size) { count += (double)(n - next); next = n; }  // rounding leaves the last ones here
@@ -756,6 +768,7 @@ int main(int argc, char** argv) {
             S.states.resize(1);
             start_position(S.states[0]);
             S.weights.assign(1, 1.0);
+            S.prior.clear();
             report("ok", 1, 0, 0);
         } else if (command == "init" || command == "own" || command == "opp") {
             std::string move_text, view_text;
@@ -782,6 +795,7 @@ int main(int argc, char** argv) {
                 else {
                     S.states.swap(states);
                     S.weights.swap(weights);
+                    S.prior.clear();
                     report("ok", S.states.size(), before, S.states.size());
                 }
             } else if (command == "own") {
@@ -796,7 +810,7 @@ int main(int argc, char** argv) {
                 size_t with_kids = 0;
                 for (size_t parent = 0; parent < S.flags.size(); ++parent)
                     if (S.flags[parent] & 1) { ++with_kids; if (!(S.flags[parent] & 2)) listed.push_back((uint32_t)parent); }
-                std::stable_sort(listed.begin(), listed.end(), [](uint32_t a, uint32_t b) { return S.weights[a] > S.weights[b]; });
+                std::stable_sort(listed.begin(), listed.end(), [](uint32_t a, uint32_t b) { return weight_of(a) > weight_of(b); });
                 if (listed.size() > top) listed.resize((size_t)top);
                 printf("parents %zu %zu\n", with_kids, listed.size());
                 for (uint32_t parent : listed) printf("p %u %u %s\n", parent, S.n_moves[parent], to_fen(S.states[parent], S.fullmove).c_str());
@@ -827,6 +841,61 @@ int main(int argc, char** argv) {
             }
             if (!good) { S.pending = false; printf("err bad commit\n"); }
             else finish_opponent(policy != 0, king_miss, table_of, tables);
+        } else if (command == "prior") {
+            // prior <tau> <mix> <mode> <view> <448 numbers>: for each square a1..h8, the log odds
+            // of (nothing, p, n, b, r, q, k of the opponent) standing there, from the belief net.
+            // A state's score is the sum over the squares we cannot see; its factor is
+            // (1 - mix) + mix * exp(tau * (score - best score)), so with mix below 1 no state
+            // loses more than 1 / (1 - mix) against the state the net likes best. The factor
+            // becomes the weight (mode 1) or multiplies the policy's weight for this turn only
+            // (mode 0: dropped when the set moves on). Mode 2 only reports the scores (for
+            // measuring offline) and changes nothing.
+            double tau = 1, mix = 1;
+            int mode = 1;
+            std::string view_text;
+            in >> tau >> mix >> mode >> view_text;
+            View view = parse_view(view_text);
+            std::vector<double> table(64 * 7);
+            bool good = view.ok;
+            for (size_t i = 0; good && i < table.size(); ++i) if (!(in >> table[i])) good = false;
+            if (!good) { printf("err bad prior\n"); fflush(stdout); continue; }
+            Clock::time_point start = Clock::now();
+            U64 hidden = ~view.visible;
+            int them = S.side ^ 1;
+            std::vector<double> score(S.states.size(), 0.0);
+            double top = -1e300;
+            for (size_t i = 0; i < S.states.size(); ++i) {
+                const Pos& p = S.states[i];
+                double sum = 0;
+                for (U64 b = hidden; b; b &= b - 1) {
+                    int s = __builtin_ctzll(b);
+                    int cls = (p.occ[them] & bit(s)) ? piece_on(p, s) + 1 : 0;
+                    sum += table[(size_t)s * 7 + cls];
+                }
+                score[i] = sum;
+                top = std::max(top, sum);
+            }
+            if (mode == 2) {  // report only: each state's score and whether our king is attacked in it
+                printf("scores %zu\n", S.states.size());
+                for (size_t i = 0; i < S.states.size(); ++i) {
+                    const Pos& p = S.states[i];
+                    U64 king = p.occ[S.side] & p.bb[KING];
+                    printf("s %.6f %d\n", score[i], king && attacked_by(p, them, msb(king)) ? 1 : 0);
+                }
+                fflush(stdout);
+                continue;
+            }
+            auto factor = [&](size_t i) { return (1 - mix) + mix * std::exp(tau * (score[i] - top)); };
+            if (mode == 1) {  // the net's weights stand on their own and are carried on
+                S.prior.clear();
+                for (size_t i = 0; i < S.states.size(); ++i) S.weights[i] = factor(i);
+            } else {  // a factor for this turn only: not carried to the states after the next move
+                S.prior.assign(S.states.size(), 1.0);
+                for (size_t i = 0; i < S.states.size(); ++i) S.prior[i] = factor(i);
+            }
+            S.weighted = true;
+            S.ms = ms_since(start);
+            report("ok", S.states.size(), S.states.size(), S.states.size());
         } else if (command == "limit") {
             unsigned long long cap = 0;
             in >> cap;
@@ -840,7 +909,7 @@ int main(int argc, char** argv) {
             in >> count;
             std::vector<std::pair<uint32_t, double>> chosen;
             if (command == "sample") sample((size_t)count, chosen);
-            else for (size_t i = 0; i < std::min<size_t>((size_t)count, S.states.size()); ++i) chosen.push_back({(uint32_t)i, S.weights[i]});
+            else for (size_t i = 0; i < std::min<size_t>((size_t)count, S.states.size()); ++i) chosen.push_back({(uint32_t)i, weight_of(i)});
             printf("%s %zu\n", command.c_str(), chosen.size());
             for (const auto& entry : chosen) printf("s %.17g %s\n", entry.second, to_fen(S.states[entry.first], S.fullmove).c_str());
         } else if (command == "load") {
@@ -853,6 +922,7 @@ int main(int argc, char** argv) {
             if (!read_states(std::cin, (size_t)count, states, weights, fullmove) || states.empty()) { printf("err bad load\n"); fflush(stdout); continue; }
             S.states.swap(states);
             S.weights.swap(weights);
+            S.prior.clear();
             S.fullmove = fullmove;
             S.exact = exact != 0;
             S.weighted = weighted != 0;
@@ -871,8 +941,8 @@ int main(int argc, char** argv) {
             if (command == "find") {
                 double total = 0, found = -1;
                 for (size_t i = 0; i < S.states.size(); ++i) {
-                    total += S.weights[i];
-                    if (found < 0 && same_state(S.states[i], p)) found = S.weights[i];
+                    total += weight_of(i);
+                    if (found < 0 && same_state(S.states[i], p)) found = weight_of(i);
                 }
                 if (found < 0) printf("missing %.17g\n", total);
                 else printf("found %.17g %.17g\n", found, total);

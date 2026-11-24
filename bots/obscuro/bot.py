@@ -28,6 +28,7 @@ from fow.obscuro.belief import Belief  # noqa: E402
 from fow.obscuro.engine import EnginePool  # noqa: E402
 from fow.obscuro.opponent import POLICY_SECONDS, OpponentPolicy  # noqa: E402
 from fow.obscuro.position_set import MAX_STATES as FULL_SET_STATES, PositionSet  # noqa: E402
+from fow.obscuro.prior import BeliefNet, prior_table  # noqa: E402
 from fow.obscuro.search import move_budget, own_placement, search  # noqa: E402
 from fow.obscuro.stockfish_search import stockfish_search  # noqa: E402
 from fow.obscuro.style import StyleNet, ViewMemory  # noqa: E402
@@ -43,6 +44,7 @@ POLICY_TIME_SHARE = 0.15      # of a move's time, at most, for judging the oppon
 DEFAULT_ENGINE = _HERE / "stockfish" / "src" / "stockfish"  # where build.sh leaves it
 DEFAULT_POSITIONS = _HERE / "positions"                     # and the position-set helper
 DEFAULT_STYLE = _HERE / "style.npz"                         # the style network's weights, if any
+DEFAULT_PRIOR = Path(__file__).resolve().parent / "belief_net.npz"  # the belief net's weights
 ENGINE_START_SECONDS = 8.0    # the arena allows 15 s before "ready"
 ENGINE_RESTART_SECONDS = 3.0  # at most, on our clock, to replace an engine that died
 FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
@@ -57,7 +59,8 @@ class ObscuroAgent(Agent):
                  capture_bonus: float = 0.0, blunder_weight: float = 1.0,
                  blunder_drop: float | None = None, hang_penalty: float = 0.0,
                  style_net: Path | None = None, style_weight: float = 0.0,
-                 ambush: float = 0.0):
+                 ambush: float = 0.0, prior_net: Path | None = None, prior_tau: float = 1.0,
+                 prior_replace: bool = True, prior_mix: float = 1.0):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -106,6 +109,21 @@ class ObscuroAgent(Agent):
                 log(f"obscuro: no style network at {style_net}; playing without it")
                 traceback.print_exc(file=sys.stderr)
 
+        # A learned belief over the opponent's hidden pieces (fow/obscuro/prior.py), off by
+        # default. It weights the positions in place of the Stockfish opponent model
+        # (prior_replace) or on top of it. Without its weights the bot plays as if it were off.
+        self.prior_tau = prior_tau
+        self.prior_replace = prior_replace
+        self.prior_mix = prior_mix
+        self.prior_net: BeliefNet | None = None
+        self.prior_memory: ViewMemory | None = None  # what the net is shown, kept per game
+        if prior_net is not None:
+            try:
+                self.prior_net = BeliefNet(prior_net)
+            except Exception:
+                log(f"obscuro: no belief network at {prior_net}; playing without it")
+                traceback.print_exc(file=sys.stderr)
+
     def reset(self, color: bool, base: float, inc: float) -> None:
         self.side = color
         self.increment = inc
@@ -121,8 +139,12 @@ class ObscuroAgent(Agent):
         # number of times. A position can only repeat if they stand as they did before.
         self.stood: Counter[str] = Counter()
         self.style = ViewMemory(color) if self.style_net is not None else None
+        self.prior_memory = ViewMemory(color) if self.prior_net is not None else None
         log(f"obscuro: playing {'white' if color else 'black'} at {base:g}+{inc:g}"
-            + (f", style preference weight {self.style_weight:g}" if self.style is not None else ""))
+            + (f", style preference weight {self.style_weight:g}" if self.style is not None else "")
+            + (f", belief net tau {self.prior_tau:g} mix {self.prior_mix:g} "
+               f"{'in place of' if self.prior_replace else 'on top of'} the opponent model"
+               if self.prior_memory is not None else ""))
         self.close()
         self.belief = self._new_belief(color)
         self.pool = self._start_engines()
@@ -214,6 +236,11 @@ class ObscuroAgent(Agent):
                 self.style.observe(obs)
             except Exception:
                 self._drop_style()
+        if self.prior_memory is not None:
+            try:
+                self.prior_memory.observe(obs)
+            except Exception:
+                self._drop_prior()
         to_move = chess.WHITE if self.plies % 2 == 0 else chess.BLACK
         if self.plies == 0:
             self.stood[own_placement(obs, self.side)] += 1  # the starting position counts too
@@ -223,8 +250,11 @@ class ObscuroAgent(Agent):
             if not self.belief_ok:
                 raise RuntimeError("belief was unusable; rebuilding from the observation")
             self.belief.observe(obs, own_move=own_move,
-                                policy=None if own_move is not None else self._policy())
+                                policy=None if own_move is not None or self._prior_replaces()
+                                else self._policy())
             self._note_helper()
+            if own_move is None:
+                self._apply_prior(obs)
             seconds, states = self.belief.update_cost
             if own_move is None and states >= MIN_BELIEF_STATES:  # enough to measure by
                 self.state_seconds = seconds / states
@@ -290,6 +320,11 @@ class ObscuroAgent(Agent):
                 self.style.note_move(move, self.tracker.current)
             except Exception:
                 self._drop_style()
+        if self.prior_memory is not None:
+            try:
+                self.prior_memory.note_move(move, self.tracker.current)
+            except Exception:
+                self._drop_prior()
         self.tracker.record_move(move)
         self.last_move = move
         return move.uci()
@@ -446,6 +481,26 @@ class ObscuroAgent(Agent):
             self._drop_style()
             return None
 
+    def _prior_replaces(self) -> bool:
+        """Whether the belief net stands in for the opponent model this game."""
+        return self.prior_memory is not None and self.prior_replace
+
+    def _apply_prior(self, obs: str) -> None:
+        """Weight the positions by the belief net, after an opponent move."""
+        if self.prior_memory is None or self.prior_net is None:
+            return
+        try:
+            table = prior_table(self.prior_net, self.prior_memory)
+            self.belief.apply_prior(table, self.prior_tau, self.prior_replace, obs, self.prior_mix)
+        except Exception:
+            self._drop_prior()
+
+    def _drop_prior(self) -> None:
+        """The belief net failed: weight the rest of the game as without it."""
+        log("obscuro: belief net failed, playing on without it")
+        traceback.print_exc(file=sys.stderr)
+        self.prior_memory = None
+
     def _drop_style(self) -> None:
         """The style preference failed: play the rest of the game without it."""
         log("obscuro: style preference failed, playing on without it")
@@ -566,6 +621,18 @@ def main() -> None:
                              "the king from where the opponent cannot see the attacker, "
                              "times this (default 0: no credit; 1: the chance as measured "
                              "on the arena's public replays)")
+    parser.add_argument("--prior-tau", type=float, default=0.3,
+                        help="weight the possible positions by the belief network: a position "
+                             "counts exp(tau * its log odds) (default 0.3; 0: the network is not used)")
+    parser.add_argument("--prior-mode", choices=("replace", "multiply"), default="multiply",
+                        help="'replace': the network's weights stand in for the Stockfish opponent "
+                             "model, which is then not asked; 'multiply': both (default multiply)")
+    parser.add_argument("--prior-mix", type=float, default=0.8,
+                        help="how far the network's factor goes: (1 - mix) + mix * exp(tau * log odds), "
+                             "so with mix 0.8 no position loses more than 5 to 1 against the one the "
+                             "network likes best (default 0.8; 1: the full factor)")
+    parser.add_argument("--prior-net", default=str(DEFAULT_PRIOR),
+                        help="the belief network's weights, used when --prior-tau is above 0")
     parser.add_argument("--style-net", default=str(DEFAULT_STYLE),
                         help="the style network's weights, used when --style-weight is above 0")
     args = parser.parse_args()
@@ -579,7 +646,10 @@ def main() -> None:
                          blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop,
                          hang_penalty=args.hang_penalty,
                          style_net=Path(args.style_net).expanduser().resolve(),
-                         style_weight=args.style_weight, ambush=args.ambush)
+                         style_weight=args.style_weight, ambush=args.ambush,
+                         prior_net=Path(args.prior_net).expanduser().resolve() if args.prior_tau > 0 else None,
+                         prior_tau=args.prior_tau, prior_replace=args.prior_mode == "replace",
+                         prior_mix=args.prior_mix)
     atexit.register(agent.close)
     run(agent)
 
