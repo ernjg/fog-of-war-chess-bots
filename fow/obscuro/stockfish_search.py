@@ -9,9 +9,14 @@ Stockfish plays the opponent with full knowledge of each sampled position. The d
 PCFR+ search ends up modelling the opponent the same way (two different belief states
 never look alike to the opponent, who always sees its own pieces), but this looks several
 plies further and uses a real evaluation.
+
+One thing that opponent cannot do here is see everything. With the ``ambush`` switch a
+move is also credited with the chance that it wins on the spot, by attacking the king
+from where the opponent cannot see the attacker (see ``ambush_chance``).
 """
 from __future__ import annotations
 
+import math
 import random
 import time
 from collections.abc import Sequence
@@ -55,6 +60,18 @@ BLUNDER_DROP = 0.3
 HANG_PIECES = (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
 PIECE_POINTS = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
 HANG_LOSS = 2
+# For the ambush chance (see ambush_chance): how often the reply to an attack on the king
+# that the defender could not see left the king to be taken. Fitted (log odds) on 11,823
+# such attacks in 7,940 public arena games, where the reply lost the king 28% of the time,
+# against 13% when the defender saw an attacker and 80% had it moved at random. In 1,000
+# local games of this bot against itself the same attacks won 17%, about 0.6 of what
+# these numbers say.
+AMBUSH_BASE = -2.676
+AMBUSH_FROM_PLY = ((71, 1.323), (41, 1.195), (21, 0.411))  # later in the game it works more often
+AMBUSH_ORIGIN_SEEN = -1.072  # the defender saw the piece before it moved, and saw it leave
+AMBUSH_HEAVY = 0.600         # a rook or a queen attacks
+AMBUSH_NEAR = 0.428          # from two squares away
+AMBUSH_UNCOVERED = 0.526     # the piece that moved only opened the line
 WIN, LOSS = 1.0, -1.0
 
 
@@ -79,6 +96,7 @@ class StockfishResult:
     repeat_avoided: bool
     values: tuple[float, ...]        # the average for each of our moves, in their order
     risks: tuple[float, ...]         # and the share of scanned states where each loses the king
+    ambush: float = 0.0              # the chance it was credited with of winning at once
 
 
 def king_capturable_after(board: FowBoard, move: chess.Move) -> bool:
@@ -145,6 +163,51 @@ def hangs(board: chess.Board, move: chess.Move) -> bool:
             return False
         loss -= PIECE_POINTS[cheapest]
     return loss >= HANG_LOSS
+
+
+def ambush_chance(board: FowBoard, move: chess.Move, ply: int) -> float:
+    """The chance that ``move`` wins at once on this position, by attacking the king from
+    where the opponent cannot see it. 0 unless the opponent's king is attacked after the
+    move and no piece of the opponent's could move to the square of any attacker, which
+    is exactly when it sees none of them. It is then told nothing: it has to guess that
+    its king is attacked, and a reply that leaves the king there loses the game.
+
+    The chance is what such attacks won in the arena's public games (see AMBUSH_BASE),
+    by the ``ply`` of the move and the kind of attack. It does not ask whether our own
+    king survives the move, which the caller knows already.
+    """
+    side = board.turn
+    king = board.king(not side)
+    origin, target = move.from_square, move.to_square
+    if king is None or target == king:
+        return 0.0
+    # Most moves cannot attack the king whatever else is on the board: only one from or to
+    # a line through the king, a knight's jump away from it, en passant or castling can.
+    if not (chess.BB_RAYS[origin][king] or chess.BB_RAYS[target][king]
+            or chess.BB_KNIGHT_ATTACKS[target] & chess.BB_SQUARES[king]
+            or target == board.ep_square or board.is_castling(move)):
+        return 0.0
+    origin_seen = bool(board.attackers_mask(not side, origin))
+    board.push(move)
+    try:
+        attackers = board.attackers_mask(side, king)
+        if not attackers:
+            return 0.0
+        squares = list(chess.scan_forward(attackers))
+        if any(board.attackers_mask(not side, square) for square in squares):
+            return 0.0
+        odds = AMBUSH_BASE + next((term for start, term in AMBUSH_FROM_PLY if ply >= start), 0.0)
+        if origin_seen:
+            odds += AMBUSH_ORIGIN_SEEN
+        if attackers & (board.rooks | board.queens):
+            odds += AMBUSH_HEAVY
+        if min(chess.square_distance(square, king) for square in squares) == 2:
+            odds += AMBUSH_NEAR
+        if not attackers & chess.BB_SQUARES[target]:
+            odds += AMBUSH_UNCOVERED
+    finally:
+        board.pop()
+    return 1.0 / (1.0 + math.exp(-odds))
 
 
 def no_safe_reply(board: FowBoard) -> bool:
@@ -239,6 +302,7 @@ class Evidence:
     scan_count: np.ndarray | None = None  # (S,) times each scanned state was drawn; None: once each
     root_count: np.ndarray | None = None  # (R,) the same for the scored states
     scan_hang: np.ndarray | None = None   # (S, n) the move hangs the piece it moves there; None: not looked at
+    scan_ambush: np.ndarray | None = None  # (S, n) the move's ambush chance there; None: not looked at
 
 
 def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: random.Random,
@@ -275,12 +339,13 @@ def draw(states: Sequence[FowBoard], weights: Sequence[float] | None, rng: rando
 def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[chess.Move],
            side: chess.Color, deadline: float, rng: random.Random,
            weights: Sequence[float] | None = None, every: bool = False,
-           hang: bool = False) -> Evidence | None:
+           hang: bool = False, ambush_ply: int | None = None) -> Evidence | None:
     """Scan sampled ``states`` for moves that lose the king and have Stockfish score as many
     as fit before ``deadline``. ``weights`` (one per state, optional) decide which states
     are sampled and how much each counts; ``every`` is passed on to ``draw``. With ``hang``
-    the scan also notes the moves that hang the piece they move on each state (see ``hangs``).
-    None when nothing usable came of it."""
+    the scan also notes the moves that hang the piece they move on each state (see ``hangs``),
+    and with ``ambush_ply`` (the ply of the move we are choosing) each move's chance there
+    of winning at once (see ``ambush_chance``). None when nothing usable came of it."""
     start = time.monotonic()
     n_moves = len(our_moves)
     if pool.ready_count() == 0 or deadline - start < MIN_ENGINE_SECONDS:
@@ -308,6 +373,11 @@ def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[che
     scan_hang = None
     if hang:
         scan_hang = np.array([[hangs(state, move) for move in our_moves] for state, _ in scanned])
+    scan_ambush = None
+    if ambush_ply is not None:
+        scan_ambush = np.array([[0.0 if lost else ambush_chance(state, move, ambush_ply)
+                                 for move, lost in zip(our_moves, scan_suicide[row])]
+                                for row, (state, _) in enumerate(scanned)])
 
     # 2. Have Stockfish score the first of those states, as many as the time allows.
     engine_seconds = deadline - time.monotonic()
@@ -370,7 +440,7 @@ def gather(pool: EnginePool, states: Sequence[FowBoard], our_moves: Sequence[che
         return None
     return Evidence(scan_attacked, scan_suicide, scan_attacked[kept], scan_suicide[kept],
                     values[use], len(roots), tuple(depths), scan_count, scan_count[kept],
-                    scan_hang)
+                    scan_hang, scan_ambush)
 
 
 def _apply_fog_rules(root: _Root, our_moves: Sequence[chess.Move], values: np.ndarray) -> None:
@@ -408,10 +478,25 @@ def _apply_fog_rules(root: _Root, our_moves: Sequence[chess.Move], values: np.nd
                 values[index] = DRAW
 
 
+def ambush_share(evidence: Evidence, ambush: float,
+                 attacked_weight: float = ATTACKED_WEIGHT) -> np.ndarray | None:
+    """Each move's chance of winning at once: ``ambush`` times its average ambush chance
+    over the scanned states in which our king survives the move, the states counted as
+    ``weigh`` counts them. None when the switch is off or the scan did not look."""
+    if ambush <= 0 or evidence.scan_ambush is None:
+        return None
+    weight = np.where(evidence.scan_attacked, attacked_weight, 1.0)
+    if evidence.scan_count is not None:
+        weight = weight * evidence.scan_count
+    alive = weight[:, None] * ~evidence.scan_suicide  # (S, n)
+    chance = (alive * evidence.scan_ambush).sum(axis=0) / np.maximum(alive.sum(axis=0), 1e-12)
+    return np.clip(ambush * chance, 0.0, 1.0)
+
+
 def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
           suicide_weight: float = 1.0, blunder_weight: float = 1.0,
           blunder_drop: float = BLUNDER_DROP,
-          hang_penalty: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+          hang_penalty: float = 0.0, ambush: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     """(value, risk) of each move from the evidence.
 
     Every state counts as often as it was drawn (once each, unless the belief has
@@ -438,6 +523,12 @@ def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
     a narrower rule than the blunder weight: it looks at one kind of mistake only, and
     at every scanned state instead of the scored ones alone. It needs the evidence to
     have been gathered with ``hang``.
+
+    ``ambush`` above 0 credits a move with its chance of winning at once (see
+    ``ambush_share``): where the king survives the move it is worth a win with that
+    chance and its Stockfish average otherwise. The average assumes an opponent who sees
+    everything, so it is what the move is worth when the ambush fails. The credit never
+    lowers a value. It needs the evidence to have been gathered with ``ambush_ply``.
     """
     scan_weight = np.where(evidence.scan_attacked, attacked_weight, 1.0)
     root_weight = np.where(evidence.root_attacked, attacked_weight, 1.0)
@@ -467,6 +558,9 @@ def weigh(evidence: Evidence, attacked_weight: float = ATTACKED_WEIGHT,
     # any of them, but not written off as a certain loss either.
     unknown = float(np.min(total[known] / count[known])) if known.any() else LOSS
     when_safe = np.where(known, total / np.maximum(count, 1e-12), unknown)
+    chance = ambush_share(evidence, ambush, attacked_weight)
+    if chance is not None:
+        when_safe = chance * WIN + (1.0 - chance) * when_safe
     value = -risk + (1.0 - risk) * when_safe
     if hang_penalty > 0 and evidence.scan_hang is not None:
         value = value - hang_penalty * (scan_weight @ evidence.scan_hang / scan_weight.sum())
@@ -481,7 +575,8 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
                      blunder_weight: float = 1.0,
                      blunder_drop: float = BLUNDER_DROP,
                      hang_penalty: float = 0.0,
-                     style: Sequence[float] | None = None) -> StockfishResult | None:
+                     style: Sequence[float] | None = None,
+                     ambush: float = 0.0, ply: int = 0) -> StockfishResult | None:
     """The move with the best value over sampled ``states``; see ``weigh`` for the value.
 
     ``weights`` is given when the belief has them (one per state) and None when its
@@ -489,18 +584,22 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
     ``blunder_drop``) and ``hang_penalty`` are switches that are off by default; see
     ``draw`` and ``weigh``. ``style``, also off by default, is one number per move (zero or
     below) that is added to its value before the choice: a learned preference that
-    separates moves of nearly the same value (see ``fow.obscuro.style``).
+    separates moves of nearly the same value (see ``fow.obscuro.style``). ``ambush``, off
+    by default, credits a move with its chance of winning at once by an attack on the
+    king that the opponent cannot see (see ``weigh``); ``ply`` is then the ply of the move
+    being chosen (1 for White's first).
 
     None when it cannot say anything: no engine, no time, no state that fits our view, or
     no state the engine finished. The caller then falls back to the PCFR+ search.
     """
     evidence = gather(pool, states, our_moves, side, time.monotonic() + budget - RESERVE, rng,
-                      weights, every, hang=hang_penalty > 0)
+                      weights, every, hang=hang_penalty > 0,
+                      ambush_ply=ply if ambush > 0 else None)
     if evidence is None:
         return None
     value, risk = weigh(evidence, suicide_weight=suicide_weight,
                         blunder_weight=blunder_weight, blunder_drop=blunder_drop,
-                        hang_penalty=hang_penalty)
+                        hang_penalty=hang_penalty, ambush=ambush)
     if style is not None:
         value = value + np.asarray(style, dtype=float)
 
@@ -512,8 +611,10 @@ def stockfish_search(pool: EnginePool, states: Sequence[FowBoard],
     counts = None if repeat_counts is None else np.asarray(repeat_counts, dtype=float)
     chosen = choose_action(strategy, ranked, float(value[top]), counts)
     depths = evidence.depths
+    chance = ambush_share(evidence, ambush)
     return StockfishResult(our_moves[chosen], float(value[chosen]), float(risk[chosen]),
                            len(evidence.scan_attacked), evidence.sampled,
                            len(evidence.root_attacked),
                            (min(depths), max(depths)) if depths else None, chosen != top,
-                           tuple(float(v) for v in value), tuple(float(r) for r in risk))
+                           tuple(float(v) for v in value), tuple(float(r) for r in risk),
+                           0.0 if chance is None else float(chance[chosen]))

@@ -56,7 +56,8 @@ class ObscuroAgent(Agent):
                  suicide_weight: float = 1.0, fresh_policy: bool = False,
                  capture_bonus: float = 0.0, blunder_weight: float = 1.0,
                  blunder_drop: float | None = None, hang_penalty: float = 0.0,
-                 style_net: Path | None = None, style_weight: float = 0.0):
+                 style_net: Path | None = None, style_weight: float = 0.0,
+                 ambush: float = 0.0):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -83,6 +84,8 @@ class ObscuroAgent(Agent):
                 self.search_options["blunder_drop"] = blunder_drop
         if hang_penalty > 0:
             self.search_options["hang_penalty"] = hang_penalty
+        if ambush > 0:
+            self.search_options["ambush"] = ambush
         # Switches for the weights, off by default and passed on only when on.
         self.policy_options: dict = {}
         if fresh_policy:
@@ -404,6 +407,8 @@ class ObscuroAgent(Agent):
             budget = deadline - time.monotonic()
             weights = self.belief.weights if self.belief.weighted else None
             options = self.search_options
+            if "ambush" in options:
+                options = {**options, "ply": self.plies}  # the ply of the move being chosen
             preference = self._style_preference(moves)
             if preference is not None:
                 options = {**options, "style": preference}
@@ -426,6 +431,7 @@ class ObscuroAgent(Agent):
             f"roots={result.roots}/{result.sampled} depth={depth} eng={pool.ready_count()} "
             f"repairs={self.belief.repairs} budget={budget:.2f}s "
             f"belief_update={spent:.2f}s" + self._policy_note()
+            + (f" ambush={result.ambush:.2f}" if result.ambush >= 0.005 else "")
             + (" repeat_avoided" if result.repeat_avoided else ""))
         return result.move
 
@@ -555,6 +561,11 @@ def main() -> None:
                         help="lower a move's value by this much for each step (natural log "
                              "of the odds) the style network finds it less likely than its "
                              "favourite (default 0: the network is not used)")
+    parser.add_argument("--ambush", type=float, default=0.0,
+                        help="credit a move with its chance of winning at once by attacking "
+                             "the king from where the opponent cannot see the attacker, "
+                             "times this (default 0: no credit; 1: the chance as measured "
+                             "on the arena's public replays)")
     parser.add_argument("--style-net", default=str(DEFAULT_STYLE),
                         help="the style network's weights, used when --style-weight is above 0")
     args = parser.parse_args()
@@ -568,7 +579,7 @@ def main() -> None:
                          blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop,
                          hang_penalty=args.hang_penalty,
                          style_net=Path(args.style_net).expanduser().resolve(),
-                         style_weight=args.style_weight)
+                         style_weight=args.style_weight, ambush=args.ambush)
     atexit.register(agent.close)
     run(agent)
 

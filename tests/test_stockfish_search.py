@@ -24,8 +24,10 @@ import numpy as np  # noqa: E402
 from fow.obscuro.belief import Belief, fit_to_view, project  # noqa: E402
 from fow.obscuro.engine import EnginePool, Job, cp_value  # noqa: E402
 from fow.obscuro.rules import side_to_move_wins  # noqa: E402
-from fow.obscuro.stockfish_search import (ATTACKED_WEIGHT, MAX_DEPTH, SCAN_STATES, WIN,  # noqa: E402
-                                          classify, draw, engine_accepts, engine_fen,
+from fow.obscuro.stockfish_search import (AMBUSH_BASE, AMBUSH_FROM_PLY, AMBUSH_HEAVY,  # noqa: E402
+                                          AMBUSH_NEAR, AMBUSH_ORIGIN_SEEN, AMBUSH_UNCOVERED,
+                                          ATTACKED_WEIGHT, MAX_DEPTH, SCAN_STATES, WIN,
+                                          ambush_chance, classify, draw, engine_accepts, engine_fen,
                                           Evidence, king_capturable_after, no_safe_reply,
                                           hangs, stockfish_search, weigh)
 from referee import FowBoard, fow_moves, observation  # noqa: E402
@@ -417,6 +419,82 @@ def test_a_hang_penalty_lowers_a_move_by_the_share_of_states_where_it_hangs() ->
     # Evidence gathered without the hang scan is weighed as before.
     plain = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
     assert weigh(plain, hang_penalty=1.0)[0][0] == pytest.approx(0.175)
+
+
+def odds(*terms: float) -> float:
+    return 1.0 / (1.0 + math.exp(-(AMBUSH_BASE + sum(terms))))
+
+
+def test_an_ambush_is_an_attack_on_the_king_that_the_opponent_cannot_see() -> None:
+    def chance(fen: str, uci: str, ply: int = 10) -> float:
+        return ambush_chance(FowBoard(fen), chess.Move.from_uci(uci), ply)
+
+    # The rook attacks the king down the open file from e1, a square no black piece could
+    # move to. A black king sees only the squares next to it.
+    alone = "4k3/8/8/8/8/8/8/R5K1 w - - 0 1"
+    assert chance(alone, "a1e1") == pytest.approx(odds(AMBUSH_HEAVY))
+    assert chance(alone, "a1a2") == 0                                # attacks nothing
+    assert chance("4k3/8/8/4p3/8/8/8/R5K1 w - - 0 1", "a1e1") == 0   # the pawn is in the way
+    assert chance("4k3/8/8/8/7b/8/8/R5K1 w - - 0 1", "a1e1") == 0    # the bishop sees e1
+    # Later in the game it works more often, and less often when the opponent saw the
+    # piece where it stood before (the bishop on d4 sees a1, not e1).
+    late = next(term for start, term in AMBUSH_FROM_PLY if start <= 50)
+    assert chance(alone, "a1e1", ply=50) == pytest.approx(odds(AMBUSH_HEAVY, late))
+    assert chance("4k3/8/8/8/3b4/8/8/R5K1 w - - 0 1", "a1e1") == pytest.approx(
+        odds(AMBUSH_HEAVY, AMBUSH_ORIGIN_SEEN))
+    # A knight from two squares away, and a line opened by the piece that moves.
+    assert chance("4k3/8/8/8/3N4/8/8/6K1 w - - 0 1", "d4d6") == pytest.approx(odds(AMBUSH_NEAR))
+    assert chance("4k3/8/8/8/3N4/8/8/6K1 w - - 0 1", "d4c6") == 0
+    assert chance("4k3/8/8/8/4N3/8/8/4R1K1 w - - 0 1", "e4c3") == pytest.approx(
+        odds(AMBUSH_HEAVY, AMBUSH_UNCOVERED))
+    # Castling can do it too: the rook lands on f1.
+    assert chance("5k2/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1") == pytest.approx(
+        odds(AMBUSH_HEAVY, AMBUSH_UNCOVERED))
+
+
+def test_an_ambush_credit_counts_a_move_as_a_win_for_its_chance() -> None:
+    # Four scanned states, no king in danger. Move 0 is worth 0.1 everywhere and is an
+    # ambush with a chance of 0.4 in two states of the four. Move 1 is worth 0.15.
+    none = np.zeros((4, 2), dtype=bool)
+    values = np.array([[0.1, 0.15]] * 4)
+    ambush = np.array([[0.4, 0.0], [0.4, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    evidence = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, (),
+                        scan_ambush=ambush)
+    value, _ = weigh(evidence)
+    assert value == pytest.approx([0.1, 0.15])                       # off: the plain mean
+    value, _ = weigh(evidence, ambush=1.0)
+    assert value == pytest.approx([0.2 + 0.8 * 0.1, 0.15])           # a win one time in five
+    assert value[0] > value[1]
+    assert weigh(evidence, ambush=0.5)[0][0] == pytest.approx(0.1 + 0.9 * 0.1)
+    # A state where the move loses our king gives no credit and is not averaged over:
+    # the chance is taken over the three states where the king survives.
+    lost = none.copy()
+    lost[3, 0] = True
+    risky = Evidence(np.zeros(4, dtype=bool), lost, np.zeros(4, dtype=bool), lost, values, 4, (),
+                     scan_ambush=ambush)
+    chance = 0.8 / 3
+    assert weigh(risky, ambush=1.0)[0][0] == pytest.approx(-0.25 + 0.75 * (chance + (1 - chance) * 0.1))
+    # Evidence gathered without the ambush scan is weighed as before.
+    plain = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
+    assert weigh(plain, ambush=1.0)[0] == pytest.approx([0.1, 0.15])
+
+
+def test_the_search_plays_an_ambush_when_nothing_better_is_on(start) -> None:
+    # Ra8 attacks the king along the last rank, and no black piece sees a8. The engine
+    # scores every quiet move alike, so without the switch Ra8 is one move among many.
+    states = rook_states("h3", "h4", "h5")
+    moves = fow_moves(states[0])
+    ra8 = moves.index(chess.Move.from_uci("a1a8"))
+    plain = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0))
+    assert plain.ambush == 0 and plain.values[ra8] == pytest.approx(0.0, abs=1e-6)
+    found = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0),
+                             ambush=1.0, ply=50)
+    late = next(term for start_ply, term in AMBUSH_FROM_PLY if start_ply <= 50)
+    chance = odds(AMBUSH_HEAVY, late)
+    assert found.move == moves[ra8] and found.ambush == pytest.approx(chance)
+    assert found.value == pytest.approx(chance, abs=1e-6)
+    others = [i for i in range(len(moves)) if i != ra8]
+    assert [found.values[i] for i in others] == pytest.approx([plain.values[i] for i in others])
 
 
 def test_a_style_preference_is_added_to_each_moves_value_before_the_choice(start) -> None:
