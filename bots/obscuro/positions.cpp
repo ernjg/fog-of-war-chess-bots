@@ -558,9 +558,10 @@ static void cut(size_t size) {
     for (size_t i = n - 1; i > 0; --i) std::swap(order[i], order[S.rng.below(i + 1)]);
     std::vector<Pos> states;
     std::vector<double> weights, prior;
+    bool factors = !S.prior.empty();
     states.reserve(size);
     weights.reserve(size);
-    bool factors = !S.prior.empty();
+    if (factors) prior.reserve(size);
     auto keep = [&](uint32_t i, double scale) {
         states.push_back(S.states[i]);
         weights.push_back(S.weights[i] * scale);
@@ -842,14 +843,11 @@ int main(int argc, char** argv) {
             if (!good) { S.pending = false; printf("err bad commit\n"); }
             else finish_opponent(policy != 0, king_miss, table_of, tables);
         } else if (command == "prior") {
-            // prior <tau> <mix> <mode> <view> <448 numbers>: for each square a1..h8, the log odds
-            // of (nothing, p, n, b, r, q, k of the opponent) standing there, from the belief net.
-            // A state's score is the sum over the squares we cannot see; its factor is
-            // (1 - mix) + mix * exp(tau * (score - best score)), so with mix below 1 no state
-            // loses more than 1 / (1 - mix) against the state the net likes best. The factor
-            // becomes the weight (mode 1) or multiplies the policy's weight for this turn only
-            // (mode 0: dropped when the set moves on). Mode 2 only reports the scores (for
-            // measuring offline) and changes nothing.
+            // prior <tau> <mix> <mode> <view> <448 numbers>: per square a1..h8 the belief net's log
+            // odds of (nothing, p, n, b, r, q, k of the opponent) standing there. A state's score is
+            // the sum over the squares we cannot see; its factor (1 - mix) + mix * exp(tau * (score -
+            // best)) becomes its weight (mode 1) or multiplies the policy's weight for this turn only
+            // (mode 0). Mode 2 only reports the scores and changes nothing.
             double tau = 1, mix = 1;
             int mode = 1;
             std::string view_text;

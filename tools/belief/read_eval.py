@@ -1,3 +1,4 @@
+"""Print eval_prior.py's results as a table, one row per weighting: read_eval.py <eval.json>"""
 import json, sys, numpy as np
 R = json.load(open(sys.argv[1])); print(len(R), "decisions,", sum(r["in_set"] for r in R), "with the true position in the set")
 names = list(R[0]["schemes"])

@@ -80,7 +80,6 @@ def run(args):
             occupied = hidden & (batch["truth"] > 0)
             guess = logits.argmax(1)
             hit = ((guess == batch["truth"].long()) & occupied).sum()
-            # a uniform-over-7 baseline per hidden square for reference
         return per_square, per_row.sum(), hit, occupied.sum(), hidden.sum()
 
     best_loss, began = 1e9, time.monotonic()

@@ -1,14 +1,13 @@
-"""A belief over the opponent's hidden pieces, learned from the arena's public games.
+"""A belief over the opponent's hidden pieces, learned from the arena's public replays.
 
 The exact position set says which positions are possible; the weights say which are
-likely. v4 takes the weights from Stockfish's one-ply judgement of the opponent's moves,
-which rates a check from a square we cannot see as a poor move when here it is a strong
-one. This model instead learned, from replays in which the true boards are known, where
-the opponent's pieces really stand given what we see: for every square we cannot see, the
-odds of each piece being there. A position's score is the sum of those log odds over its
-hidden squares, and its weight is exp(tau * score). The net is the style net's tower
-(fow/obscuro/style.py) with a 7-way head per square; the input planes are ViewMemory's,
-built exactly as in training.
+likely. The opponent model takes them from Stockfish's judgement of the opponent's moves.
+This net learned, from replays in which the true boards are known, where the opponent's
+pieces really stand given what we see: for every square we cannot see, the odds of each
+piece being there. A position's score is the sum of those log odds over its hidden
+squares; Belief.apply_prior and the helper's ``prior`` command turn it into a factor on
+the weight. The net is the style net's tower (fow/obscuro/style.py) with a 7-way head per
+square, and its input planes are ViewMemory's, built exactly as in training.
 """
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .style import UNSEEN, ViewMemory, _conv3, turned
+from .style import ViewMemory, _conv3, turned
 
 CLASSES = 7  # nothing, then the opponent's P N B R Q K
 
@@ -44,11 +43,9 @@ class BeliefNet:
 def prior_table(net: BeliefNet, memory: ViewMemory) -> np.ndarray:
     """(64, 7) log odds in real-square order a1..h8, for the view the memory holds last:
     what the position-set helper's ``prior`` command and Belief.apply_prior take."""
-    logp = net.log_probs(memory.planes())  # (7, 64) turned
-    table = np.empty((64, CLASSES), dtype=np.float64)
-    for square in range(64):
-        table[square] = logp[:, turned(square, memory.white)]
-    return table
+    logp = net.log_probs(memory.planes())
+    order = [turned(square, memory.white) for square in range(64)]
+    return logp[:, order].T.astype(np.float64)
 
 
 def state_score(board, side, obs: str, table: np.ndarray) -> float:
@@ -63,6 +60,3 @@ def state_score(board, side, obs: str, table: np.ndarray) -> float:
         cls = piece.piece_type if piece is not None and piece.color == them else 0
         total += table[square, cls]
     return total
-
-
-__all__ = ["BeliefNet", "ViewMemory", "UNSEEN", "prior_table", "state_score"]

@@ -17,14 +17,12 @@ from referee import FowBoard, observation
 from fow.obscuro.belief import Belief
 from fow.obscuro.position_set import PositionSet
 from fow.obscuro.prior import CLASSES, state_score
-from fow.obscuro.style import ViewMemory
 
 START_WHITE = "RNBQKBNRPPPPPPPP----------------????????????????????????????????"
 
 
 def _table(rng: random.Random) -> np.ndarray:
-    table = np.array([[rng.uniform(-4, 0) for _ in range(CLASSES)] for _ in range(64)])
-    return table
+    return np.array([[rng.uniform(-4, 0) for _ in range(CLASSES)] for _ in range(64)])
 
 
 def _after_e4() -> tuple[FowBoard, str]:
@@ -32,6 +30,16 @@ def _after_e4() -> tuple[FowBoard, str]:
     board = FowBoard()
     board.push_uci("e2e4")
     return board, observation(board, chess.WHITE)
+
+
+def _opened(belief, view: str):
+    """Play 1. e4 into the belief and show it the view after Black's unseen reply: more
+    than one position is possible from here."""
+    belief.observe(START_WHITE)
+    belief.observe(view, own_move=chess.Move.from_uci("e2e4"))
+    belief.observe(view)
+    assert len(belief.states) > 1
+    return belief
 
 
 def test_state_score_counts_hidden_opponent_pieces_only():
@@ -53,11 +61,7 @@ def test_state_score_counts_hidden_opponent_pieces_only():
 def test_python_belief_weights_follow_the_table():
     rng = random.Random(3)
     _, view = _after_e4()
-    belief = Belief(chess.WHITE, 1500, rng)
-    belief.observe(START_WHITE)
-    belief.observe(view, own_move=chess.Move.from_uci("e2e4"))
-    belief.observe(view)  # the opponent moved out of sight: 20 states
-    assert len(belief.states) > 1  # the opponent moved out of sight
+    belief = _opened(Belief(chess.WHITE, 1500, rng), view)
     table = _table(rng)
     belief.apply_prior(table, 1.0, True, view)
     scores = [state_score(s, chess.WHITE, view, table) for s in belief.states]
@@ -88,10 +92,7 @@ def test_helper_and_python_agree(helper):
     _, view = _after_e4()
     pset = PositionSet(chess.WHITE, [str(helper)], 200000, random.Random(5))
     try:
-        pset.observe(START_WHITE)
-        pset.observe(view, own_move=chess.Move.from_uci("e2e4"))
-        pset.observe(view)
-        assert len(pset) > 1  # the opponent moved out of sight
+        _opened(pset, view)
         table = _table(rng)
         pset.apply_prior(table, 0.7, True, view)
         assert pset.weighted
@@ -109,9 +110,7 @@ def test_multiply_keeps_old_weights(helper):
     _, view = _after_e4()
     pset = PositionSet(chess.WHITE, [str(helper)], 200000, random.Random(7))
     try:
-        pset.observe(START_WHITE)
-        pset.observe(view, own_move=chess.Move.from_uci("e2e4"))
-        pset.observe(view)
+        _opened(pset, view)
         t1, t2 = _table(rng), _table(rng)
         pset.apply_prior(t1, 1.0, True, view)
         first = {s.board_fen(): w for s, w in zip(pset.states, pset.weights, strict=True)}
@@ -125,10 +124,7 @@ def test_multiply_keeps_old_weights(helper):
         pset.apply_prior(t2, 1.0, False, view)
         again = {s.board_fen(): w for s, w in zip(pset.states, pset.weights, strict=True)}
         assert again == pytest.approx(second, rel=1e-3)
-        belief = Belief(chess.WHITE, 1500, random.Random(7))
-        belief.observe(START_WHITE)
-        belief.observe(view, own_move=chess.Move.from_uci("e2e4"))
-        belief.observe(view)
+        belief = _opened(Belief(chess.WHITE, 1500, random.Random(7)), view)
         belief.apply_prior(t1, 1.0, True, view)
         belief.apply_prior(t2, 1.0, False, view)
         belief.apply_prior(t2, 1.0, False, view)
@@ -145,9 +141,7 @@ def test_report_only_mode_leaves_weights_alone(helper):
     _, view = _after_e4()
     pset = PositionSet(chess.WHITE, [str(helper)], 200000, random.Random(9))
     try:
-        pset.observe(START_WHITE)
-        pset.observe(view, own_move=chess.Move.from_uci("e2e4"))
-        pset.observe(view)
+        _opened(pset, view)
         table = _table(rng)
         before = dict(zip((s.board_fen() for s in pset.states), pset.weights, strict=True))
         numbers = " ".join(f"{v:.4f}" for v in table.reshape(-1))
@@ -175,10 +169,7 @@ def test_mix_floors_the_factor(helper):
     _, view = _after_e4()
     pset = PositionSet(chess.WHITE, [str(helper)], 200000, random.Random(11))
     try:
-        pset.observe(START_WHITE)
-        pset.observe(view, own_move=chess.Move.from_uci("e2e4"))
-        pset.observe(view)
-        assert len(pset) > 1
+        _opened(pset, view)
         table = _table(rng)
         pset.apply_prior(table, 0.7, True, view, mix=0.8)
         by_fen = {s.board_fen(): w for s, w in zip(pset.states, pset.weights, strict=True)}
@@ -189,9 +180,6 @@ def test_mix_floors_the_factor(helper):
         assert min(by_fen.values()) >= 0.2 - 1e-9 and max(by_fen.values()) == pytest.approx(1.0)
     finally:
         pset.close()
-    belief = Belief(chess.WHITE, 200000, random.Random(11))
-    belief.observe(START_WHITE)
-    belief.observe(view, own_move=chess.Move.from_uci("e2e4"))
-    belief.observe(view)
+    belief = _opened(Belief(chess.WHITE, 200000, random.Random(11)), view)
     belief.apply_prior(table, 0.7, True, view, mix=0.8)
     assert min(belief.weights) >= 0.2 - 1e-9 and max(belief.weights) == pytest.approx(1.0)

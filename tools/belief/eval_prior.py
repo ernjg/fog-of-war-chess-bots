@@ -10,15 +10,13 @@ against whether it really was attacked.
 
   eval_prior.py <net.npz> <out.json> <max games> <replay file or dir> ...
 """
-import glob, gzip, json, math, os, sys, time
-REPO = "/Users/sammykrem/Desktop/fow-v4-improved"
-S = os.path.dirname(os.path.abspath(__file__))
+import glob, gzip, json, os, sys, time
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO); sys.path.insert(0, REPO + "/bots/obscuro")
 import fow  # noqa
 import chess, numpy as np
 import bot as botmod
-from referee import FowBoard
-from fow.obscuro.prior import BeliefNet, prior_table, state_score
+from fow.obscuro.prior import BeliefNet, prior_table
 from fow.obscuro.style import ViewMemory
 from pathlib import Path
 TEAM = os.environ.get("FOW_EVAL_TEAM", "e8915d7524054718ab675bc9ba14da0a")  # Magnus Monte Carlsen; a bot name for local replays
@@ -35,10 +33,6 @@ for arg in sys.argv[4:]:
 net = BeliefNet(net_path)
 def load(path):
     with (gzip.open(path, "rt") if path.endswith(".gz") else open(path)) as f: return json.load(f)
-def placement(text):  # a 64-char board string -> piece placement comparable with a FowBoard
-    return text
-def board_text(b):
-    return "".join(b.piece_at(s).symbol() if b.piece_at(s) else "-" for s in range(64))
 records = []; games = 0; began = time.monotonic()
 agent = botmod.ObscuroAgent(1, 1500, None, ENGINE, 2, weigh_belief=True, positions=POSITIONS)
 try:

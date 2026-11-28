@@ -3,7 +3,8 @@
    verify_belief.py <net.npz> <ref.npz> <dataset.npz> <games> <replay dir> ...
    (the replay dirs in the order the dataset was built from)"""
 import glob, gzip, json, os, sys, time
-sys.path.insert(0, "/Users/sammykrem/Desktop/fow-v4-improved")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+import chess
 import numpy as np
 from fow.obscuro.prior import BeliefNet
 from fow.obscuro.style import PLANES, ViewMemory
@@ -24,7 +25,6 @@ def from_columns(r):
 same = max(np.abs(from_columns(int(r)) - ref["planes"][k]).max() for k, r in enumerate(ref["rows"]))
 print(f"   columns to planes against PyTorch: largest difference {same:.2e}")
 # 2. replay the first games through ViewMemory, both sides, in the builder's order
-import chess
 row = 0; checked = bad = 0; games = int(sys.argv[4])
 paths = []
 for d in sys.argv[5:]: paths += sorted(glob.glob(os.path.join(d, "*.json.gz")))

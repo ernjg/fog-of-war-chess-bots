@@ -234,11 +234,14 @@ it keeps most of the gain (0.211 / -3.93 against 0.191 / -4.11) and leaves the t
 it was. In the match, tau 0.3 with mix 0.8 scored 60-9-51 against v4 over 120 games
 (53.8%, with 30-4-26 and 30-5-25 in the two listing orders), a swing of 13 points from
 the floorless run, and 64-4-52 (55.0%; 31-4-25 and 33-0-27) in a second run of the same
-setting. Over the 240 games that is 124-13-103, 54.4%, about 30 Elo, with the net ahead
-in all four listing orders; the standard error on 240 games is about three points, so
-the gain is likely but not large. Both runs shared the machine with another four-worker
-match (load average 50 to 90), which slows both sides alike. tau 0.3, multiply, mix 0.8
-is therefore the default.
+setting. Over the 240 games that is 124-13-103, 54.4%, with the net ahead in all four
+listing orders. The standard error is 3.1 points, so the 95% interval is 48.2% to 60.5%,
+or about +30 Elo with an interval of -12 to +74; against the hypothesis of no difference
+the two-sided p-value is 0.16. The floorless run's 41.3% has an interval of 32.6% to 49.9%
+(p = 0.049). So the floor's effect is established, the gain over v4 is likely but not
+proven at this sample, and a further 240 games would be needed to halve the interval.
+Both runs shared the machine with another four-worker match (load average 50 to 90),
+which slows both sides alike. tau 0.3, multiply, mix 0.8 is the default.
 
 ### The position set
 

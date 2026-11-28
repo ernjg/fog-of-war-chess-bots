@@ -44,7 +44,7 @@ POLICY_TIME_SHARE = 0.15      # of a move's time, at most, for judging the oppon
 DEFAULT_ENGINE = _HERE / "stockfish" / "src" / "stockfish"  # where build.sh leaves it
 DEFAULT_POSITIONS = _HERE / "positions"                     # and the position-set helper
 DEFAULT_STYLE = _HERE / "style.npz"                         # the style network's weights, if any
-DEFAULT_PRIOR = Path(__file__).resolve().parent / "belief_net.npz"  # the belief net's weights
+DEFAULT_PRIOR = _HERE / "belief_net.npz"                    # the belief net's weights
 ENGINE_START_SECONDS = 8.0    # the arena allows 15 s before "ready"
 ENGINE_RESTART_SECONDS = 3.0  # at most, on our clock, to replace an engine that died
 FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
@@ -59,8 +59,8 @@ class ObscuroAgent(Agent):
                  capture_bonus: float = 0.0, blunder_weight: float = 1.0,
                  blunder_drop: float | None = None, hang_penalty: float = 0.0,
                  style_net: Path | None = None, style_weight: float = 0.0,
-                 ambush: float = 0.0, prior_net: Path | None = None, prior_tau: float = 1.0,
-                 prior_replace: bool = True, prior_mix: float = 1.0):
+                 ambush: float = 0.0, prior_net: Path | None = None, prior_tau: float = 0.3,
+                 prior_replace: bool = False, prior_mix: float = 0.8):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -109,9 +109,9 @@ class ObscuroAgent(Agent):
                 log(f"obscuro: no style network at {style_net}; playing without it")
                 traceback.print_exc(file=sys.stderr)
 
-        # A learned belief over the opponent's hidden pieces (fow/obscuro/prior.py), off by
-        # default. It weights the positions in place of the Stockfish opponent model
-        # (prior_replace) or on top of it. Without its weights the bot plays as if it were off.
+        # The belief net (fow/obscuro/prior.py) weights the positions on top of the Stockfish
+        # opponent model, or in its place (prior_replace). Without its weights the bot plays
+        # as it would without the net.
         self.prior_tau = prior_tau
         self.prior_replace = prior_replace
         self.prior_mix = prior_mix
@@ -622,15 +622,15 @@ def main() -> None:
                              "times this (default 0: no credit; 1: the chance as measured "
                              "on the arena's public replays)")
     parser.add_argument("--prior-tau", type=float, default=0.3,
-                        help="weight the possible positions by the belief network: a position "
-                             "counts exp(tau * its log odds) (default 0.3; 0: the network is not used)")
+                        help="weight the possible positions by the belief network: a position's "
+                             "factor is (1 - mix) + mix * exp(tau * its log odds) "
+                             "(default 0.3; 0: the network is not used)")
     parser.add_argument("--prior-mode", choices=("replace", "multiply"), default="multiply",
                         help="'replace': the network's weights stand in for the Stockfish opponent "
                              "model, which is then not asked; 'multiply': both (default multiply)")
     parser.add_argument("--prior-mix", type=float, default=0.8,
-                        help="how far the network's factor goes: (1 - mix) + mix * exp(tau * log odds), "
-                             "so with mix 0.8 no position loses more than 5 to 1 against the one the "
-                             "network likes best (default 0.8; 1: the full factor)")
+                        help="how far the network's factor goes: with mix 0.8 no position loses more "
+                             "than 5 to 1 against the one the network likes best (default 0.8; 1: no floor)")
     parser.add_argument("--prior-net", default=str(DEFAULT_PRIOR),
                         help="the belief network's weights, used when --prior-tau is above 0")
     parser.add_argument("--style-net", default=str(DEFAULT_STYLE),

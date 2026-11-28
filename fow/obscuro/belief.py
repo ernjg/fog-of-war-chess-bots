@@ -13,6 +13,7 @@ import fow  # noqa: F401  (puts the starter kit on sys.path)
 from referee import FowBoard, fow_moves, observation
 
 from .opponent import OTHER, Policy
+from .prior import state_score
 from .rules import side_to_move_wins
 
 StateKey = tuple
@@ -146,13 +147,12 @@ class Belief:
         """Weight every state by the belief net's log odds of its hidden pieces (see
         fow/obscuro/prior.py): (1 - mix) + mix * exp(tau * (score - best)), alone or times
         the weight it has. With mix below 1 no state loses more than 1 / (1 - mix)."""
-        from .prior import state_score
         if not self.states:
             return
         scores = [state_score(state, self.side, obs, table) for state in self.states]
         top = max(scores)
         factors = [(1 - mix) + mix * math.exp(tau * (score - top)) for score in scores]
-        self._base()
+        self._base()  # resyncs the weights with states replaced from outside
         if replace:  # the net's weights stand on their own and are carried on
             self._weights, self._prior = factors, None
         else:        # a factor for this turn only; the policy's weights are carried on
@@ -170,7 +170,7 @@ class Belief:
 
     def _inherited(self, origins: list[list[tuple[int, chess.Move]]]) -> list[float]:
         """Weights after a move of ours: a state weighs what the states it comes from did."""
-        old = self._base()  # the net's factor is not carried on
+        old = self._base()
         merge = sum if self.weighted else max
         return [merge(old[parent] for parent, _ in paths) for paths in origins]
 
@@ -178,7 +178,7 @@ class Belief:
                         policy: Policy | None) -> list[float]:
         """Weights after a move of the opponent's. The policy is only asked about the
         states that have a successor left, the heaviest first, in case it runs out of time."""
-        old = self._base()  # the net's factor is not carried on
+        old = self._base()
         tables: dict[int, dict[str, float] | None] = {}
         if policy is not None and origins:
             asked = sorted({parent for paths in origins for parent, _ in paths},
