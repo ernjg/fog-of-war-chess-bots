@@ -265,6 +265,13 @@ class EnginePool:
         self.engines.extend(fresh)
         return len(fresh)
 
+    def new_game(self) -> None:
+        """Have every engine forget what it has searched ("ucinewgame"), so that its next
+        answers do not depend on the positions it was given before."""
+        for engine in self.engines:
+            if not engine.dead:
+                engine.send("ucinewgame\n")
+
     def close(self) -> None:
         for engine in self.engines:
             engine.quit()

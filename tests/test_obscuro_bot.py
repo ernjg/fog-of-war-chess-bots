@@ -258,6 +258,30 @@ def test_the_search_gets_the_weights_once_the_belief_has_them(monkeypatch) -> No
     assert seen[-1] == [0.25]
 
 
+def test_the_ambush_switch_reaches_the_search_with_the_ply_of_the_move(monkeypatch) -> None:
+    from fow.obscuro.stockfish_search import StockfishResult
+    agent = bot.ObscuroAgent(seed=1, max_states=200, move_time=0.3, ambush=0.6)
+    agent.reset(chess.WHITE, 180, 2)
+    agent.pool = StubPool()
+    seen = []
+
+    def fake_stockfish(pool, states, moves, side, budget, rng, repeat_counts=None, weights=None,
+                       **options):
+        seen.append(options)
+        return StockfishResult(chess.Move.from_uci("g1f3"), 0.1, 0.0, 1, 1, 1, (5, 5), False,
+                               tuple(0.0 for _ in moves), tuple(0.0 for _ in moves))
+
+    monkeypatch.setattr(bot, "stockfish_search", fake_stockfish)
+    monkeypatch.setattr(agent.belief, "observe", lambda obs, own_move=None, policy=None: None)
+    agent.observe(observation(FowBoard(), chess.WHITE))
+    agent.act(100.0)
+    assert seen == [{"ambush": 0.6, "ply": 1}]   # White's first move is ply 1
+    agent.observe(observation(FowBoard(), chess.WHITE))  # after our move
+    agent.observe(observation(FowBoard(), chess.WHITE))  # after the opponent's
+    agent.act(100.0)
+    assert seen[-1] == {"ambush": 0.6, "ply": 3}
+
+
 def test_the_log_says_how_much_of_the_belief_the_policy_covered() -> None:
     agent = make_agent()
     assert agent._policy_note() == ""                  # no policy yet

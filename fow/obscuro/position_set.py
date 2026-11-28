@@ -72,7 +72,7 @@ class Helper:
             words = header.split()
             if not words or words[0] == "err":
                 raise HelperError(f"the helper answered {header[:80]!r}")
-            more = int(words[2]) if words[0] == "parents" else int(words[1]) if words[0] in ("sample", "dump") else 0
+            more = int(words[2]) if words[0] == "parents" else int(words[1]) if words[0] in ("sample", "dump", "scores") else 0
             return header, [self._line(deadline) for _ in range(more)]
         except HelperError:
             self.kill()  # after one bad answer nothing it says can be matched to a question
@@ -237,6 +237,25 @@ class PositionSet:
                 self._fall_back(str(error))
         self.fallback.repair(obs, to_move)
         self._mirror()
+
+    def apply_prior(self, table, tau: float, replace: bool, obs: str, mix: float = 1.0) -> None:
+        """Weight every state by the belief net's log odds of its hidden pieces (see
+        fow/obscuro/prior.py): (1 - mix) + mix * exp(tau * (score - best)), alone or times
+        the weight it has. With mix below 1 no state loses more than 1 / (1 - mix)."""
+        if self.fallback is not None:
+            self.fallback.apply_prior(table, tau, replace, obs, mix)
+            self._mirror()
+            return
+        numbers = " ".join(f"{value:.4f}" for value in table.reshape(-1))
+        try:
+            fields = self._ok(f"prior {tau!r} {mix!r} {int(replace)} {obs} {numbers}")
+            self.weighted = fields["weighted"] == "1"
+            self._ess = float(fields["ess"])
+            self._fetch()
+        except HelperError as error:
+            self._fall_back(str(error))
+            self.fallback.apply_prior(table, tau, replace, obs, mix)
+            self._mirror()
 
     def limit(self, max_states: int) -> None:
         """Change the cap; a larger set is cut down to it at once."""

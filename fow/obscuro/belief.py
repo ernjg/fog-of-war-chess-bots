@@ -2,6 +2,7 @@
 with a weight for how likely it is."""
 from __future__ import annotations
 
+import math
 import random
 import time
 from collections.abc import Callable, Iterable
@@ -12,6 +13,7 @@ import fow  # noqa: F401  (puts the starter kit on sys.path)
 from referee import FowBoard, fow_moves, observation
 
 from .opponent import OTHER, Policy
+from .prior import state_score
 from .rules import side_to_move_wins
 
 StateKey = tuple
@@ -66,6 +68,7 @@ class Belief:
         self.rng = rng or random.Random()
         self.states: list[FowBoard] = [FowBoard()]
         self._weights = [1.0]
+        self._prior: list[float] | None = None  # the belief net's factor on each state this turn
         self.weighted = False  # True once an opponent policy has told the states apart
         self.repairs = 0
         self.exact = True  # False once the cap or a repair may have dropped the true position
@@ -80,8 +83,18 @@ class Belief:
     def weights(self) -> list[float]:
         """One weight per state: how likely it is compared with the others. All equal
         until an opponent policy is used (see observe)."""
+        base = self._base()
+        if self._prior is None:
+            return base
+        return [w * f for w, f in zip(base, self._prior, strict=True)]
+
+    def _base(self) -> list[float]:
+        """The weights the opponent policy gave, without the belief net's factor."""
         if len(self._weights) != len(self.states):  # the states were replaced from outside
             self._weights = [1.0] * len(self.states)
+            self._prior = None
+        if self._prior is not None and len(self._prior) != len(self.states):
+            self._prior = None
         return self._weights
 
     def effective_size(self) -> float:
@@ -130,6 +143,22 @@ class Belief:
         self._started = True
         self._keep(*self._repaired(obs, to_move), obs)
 
+    def apply_prior(self, table, tau: float, replace: bool, obs: str, mix: float = 1.0) -> None:
+        """Weight every state by the belief net's log odds of its hidden pieces (see
+        fow/obscuro/prior.py): (1 - mix) + mix * exp(tau * (score - best)), alone or times
+        the weight it has. With mix below 1 no state loses more than 1 / (1 - mix)."""
+        if not self.states:
+            return
+        scores = [state_score(state, self.side, obs, table) for state in self.states]
+        top = max(scores)
+        factors = [(1 - mix) + mix * math.exp(tau * (score - top)) for score in scores]
+        self._base()  # resyncs the weights with states replaced from outside
+        if replace:  # the net's weights stand on their own and are carried on
+            self._weights, self._prior = factors, None
+        else:        # a factor for this turn only; the policy's weights are carried on
+            self._prior = factors
+        self.weighted = True
+
     def limit(self, max_states: int) -> None:
         """Change the cap. A larger set is cut down to it at once, in the same way as
         after an update, and is from then on only a sample."""
@@ -137,10 +166,11 @@ class Belief:
         if len(self.states) > max_states:
             self.exact = False
             self.states, self._weights = self._cut(self.states, self.weights, max_states)
+            self._prior = None
 
     def _inherited(self, origins: list[list[tuple[int, chess.Move]]]) -> list[float]:
         """Weights after a move of ours: a state weighs what the states it comes from did."""
-        old = self.weights
+        old = self._base()
         merge = sum if self.weighted else max
         return [merge(old[parent] for parent, _ in paths) for paths in origins]
 
@@ -148,7 +178,7 @@ class Belief:
                         policy: Policy | None) -> list[float]:
         """Weights after a move of the opponent's. The policy is only asked about the
         states that have a successor left, the heaviest first, in case it runs out of time."""
-        old = self.weights
+        old = self._base()
         tables: dict[int, dict[str, float] | None] = {}
         if policy is not None and origins:
             asked = sorted({parent for paths in origins for parent, _ in paths},
@@ -196,6 +226,7 @@ class Belief:
             self.exact = False
             survivors, weights = self._cut(survivors, weights, self.max_states)
         self.states, self._weights = survivors, weights
+        self._prior = None
         self.replenish(obs)
 
     def _cut(self, states: list[FowBoard], weights: list[float], size: int

@@ -24,10 +24,12 @@ import numpy as np  # noqa: E402
 from fow.obscuro.belief import Belief, fit_to_view, project  # noqa: E402
 from fow.obscuro.engine import EnginePool, Job, cp_value  # noqa: E402
 from fow.obscuro.rules import side_to_move_wins  # noqa: E402
-from fow.obscuro.stockfish_search import (ATTACKED_WEIGHT, MAX_DEPTH, SCAN_STATES, WIN,  # noqa: E402
-                                          classify, draw, engine_accepts, engine_fen,
-                                          king_capturable_after, no_safe_reply,
-                                          stockfish_search)
+from fow.obscuro.stockfish_search import (AMBUSH_BASE, AMBUSH_FROM_PLY, AMBUSH_HEAVY,  # noqa: E402
+                                          AMBUSH_NEAR, AMBUSH_ORIGIN_SEEN, AMBUSH_UNCOVERED,
+                                          ATTACKED_WEIGHT, MAX_DEPTH, SCAN_STATES, WIN,
+                                          ambush_chance, classify, draw, engine_accepts, engine_fen,
+                                          Evidence, king_capturable_after, no_safe_reply,
+                                          hangs, stockfish_search, weigh)
 from referee import FowBoard, fow_moves, observation  # noqa: E402
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_uci_engine.py"))]
@@ -328,6 +330,189 @@ def test_does_not_repeat_the_same_move_when_winning(start) -> None:
     again = stockfish_search(start(scores=scores), [state], moves, chess.WHITE, 1.0,
                              random.Random(0), repeat_counts=counts)
     assert again.move.uci() == "a1a7" and again.repeat_avoided
+
+
+def test_every_state_of_a_small_set_is_looked_at_when_asked() -> None:
+    # Twelve likely states and one that holds a billionth of the weight.
+    states = rook_states("h2", "h3", "h4", "h5", "h6", "g2", "g3", "g4", "g5", "g6", "f3", "f4", "b5")
+    weights = [1.0] * 12 + [1e-9]
+    drawn = draw(states, weights, random.Random(0))
+    assert len(drawn) == 12 and states[-1] not in [state for state, _ in drawn]  # it gets no draw
+    looked_at = draw(states, weights, random.Random(0), every=True)
+    assert len(looked_at) == 13 and looked_at[-1][0] is states[-1]  # heaviest first, it comes last
+    assert sum(count for _, count in looked_at) == pytest.approx(SCAN_STATES)
+    assert looked_at[-1][1] == pytest.approx(SCAN_STATES * 1e-9 / 12, rel=1e-6)
+    # A set too large to look at in full is drawn from as before.
+    many = states * 20
+    assert len(draw(many, [1.0, 2.0] * 130, random.Random(0), every=True)) <= SCAN_STATES
+
+
+def test_a_state_can_count_extra_for_a_move_that_loses_the_king_in_it() -> None:
+    # Ten states. Move 0 loses the king in the first, where the king is not attacked, and
+    # in the second, where it is. Move 1 is safe everywhere.
+    suicide = np.zeros((10, 2), dtype=bool)
+    suicide[0, 0] = suicide[1, 0] = True
+    attacked = np.zeros(10, dtype=bool)
+    attacked[1] = True
+    evidence = Evidence(attacked, suicide, attacked, suicide, np.zeros((10, 2)), 10, ())
+    _, risk = weigh(evidence, attacked_weight=6.0)
+    assert risk[0] == pytest.approx((1 + 6) / (9 + 6)) and risk[1] == 0
+    # With the switch, the first state counts six times too, for move 0 only. The attacked
+    # state is not counted any more than it was.
+    _, risk = weigh(evidence, attacked_weight=6.0, suicide_weight=6.0)
+    assert risk[0] == pytest.approx((6 + 6) / (8 + 6 + 6)) and risk[1] == 0
+
+
+def test_a_state_can_count_extra_for_a_move_that_blunders_in_it() -> None:
+    # Four states, no king in danger. Move 0 is good in three and gives up a piece in the
+    # fourth. Move 1 is a little worse than it everywhere else and never a blunder.
+    none = np.zeros((4, 2), dtype=bool)
+    values = np.array([[0.5, 0.15], [0.5, 0.15], [0.5, 0.15], [-0.8, 0.15]])
+    evidence = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
+    value, risk = weigh(evidence)
+    assert value[0] == pytest.approx(0.175) and value[0] > value[1] and not risk.any()
+    # With the switch the fourth state counts three times for move 0 and once for move 1.
+    value, _ = weigh(evidence, blunder_weight=3.0)
+    assert value[0] == pytest.approx((3 * 0.5 - 3 * 0.8) / 6) and value[1] == pytest.approx(0.15)
+    assert value[1] > value[0]
+    # A move that is only a little worse than the best is not a blunder.
+    value, _ = weigh(evidence, blunder_weight=3.0, blunder_drop=2.0)
+    assert value[0] == pytest.approx(0.175)
+
+
+def test_a_piece_hangs_where_it_can_be_taken_at_a_loss() -> None:
+    def hang(fen: str, uci: str) -> bool:
+        return hangs(chess.Board(fen), chess.Move.from_uci(uci))
+
+    bishop_waits = "4k3/8/8/8/8/2b5/8/R5K1 w - - 0 1"         # a black bishop covers a5
+    assert hang(bishop_waits, "a1a5")                          # the rook is simply lost
+    assert not hang(bishop_waits, "a1a4")                      # the bishop does not reach a4
+    # Guarded by a pawn, it is still a rook for a bishop.
+    assert hang("3bk3/8/8/8/1P6/8/8/R5K1 w - - 0 1", "a1a5")
+    # A rook that takes a rook and is guarded loses nothing when it is taken back.
+    assert not hang("r3k3/8/8/r7/1P6/8/8/R5K1 w - - 0 1", "a1a5")
+    # A knight that a pawn can take hangs, guarded or not. One a bishop can take does not
+    # when we take back. Pawns and the king are not looked at.
+    assert hang("4k3/8/8/8/p7/8/P7/N5K1 w - - 0 1", "a1b3")
+    assert not hang("4k3/8/4b3/8/8/8/P7/N5K1 w - - 0 1", "a1b3")
+    assert not hang("4k3/8/8/8/1p6/8/P7/6K1 w - - 0 1", "a2a3")
+    # The square the rook leaves no longer shields it from the rook behind it.
+    assert hang("r3k3/8/8/R7/8/8/8/6K1 w - - 0 1", "a5a3")
+    # Only a king could take, and the square is guarded: the king would be captured.
+    assert not hang("8/8/8/1k6/8/8/8/R2Q2K1 w - - 0 1", "a1a4")
+    assert hang("8/8/8/1k6/8/8/8/R5K1 w - - 0 1", "a1a4")      # unguarded, the king takes it
+
+
+def test_a_hang_penalty_lowers_a_move_by_the_share_of_states_where_it_hangs() -> None:
+    # Four scanned states, no king in danger. Move 0 is the better move on the average
+    # and hangs its piece in one state of the four. Move 1 never does.
+    none = np.zeros((4, 2), dtype=bool)
+    values = np.array([[0.5, 0.15], [0.5, 0.15], [0.5, 0.15], [-0.8, 0.15]])
+    hang = np.array([[False, False], [False, False], [False, False], [True, False]])
+    evidence = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, (),
+                        scan_hang=hang)
+    value, _ = weigh(evidence)
+    assert value[0] == pytest.approx(0.175) and value[0] > value[1]  # off: the plain mean
+    value, _ = weigh(evidence, hang_penalty=1.0)
+    assert value[0] == pytest.approx(0.175 - 0.25) and value[1] == pytest.approx(0.15)
+    assert value[1] > value[0]
+    # Evidence gathered without the hang scan is weighed as before.
+    plain = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
+    assert weigh(plain, hang_penalty=1.0)[0][0] == pytest.approx(0.175)
+
+
+def odds(*terms: float) -> float:
+    return 1.0 / (1.0 + math.exp(-(AMBUSH_BASE + sum(terms))))
+
+
+def test_an_ambush_is_an_attack_on_the_king_that_the_opponent_cannot_see() -> None:
+    def chance(fen: str, uci: str, ply: int = 10) -> float:
+        return ambush_chance(FowBoard(fen), chess.Move.from_uci(uci), ply)
+
+    # The rook attacks the king down the open file from e1, a square no black piece could
+    # move to. A black king sees only the squares next to it.
+    alone = "4k3/8/8/8/8/8/8/R5K1 w - - 0 1"
+    assert chance(alone, "a1e1") == pytest.approx(odds(AMBUSH_HEAVY))
+    assert chance(alone, "a1a2") == 0                                # attacks nothing
+    assert chance("4k3/8/8/4p3/8/8/8/R5K1 w - - 0 1", "a1e1") == 0   # the pawn is in the way
+    assert chance("4k3/8/8/8/7b/8/8/R5K1 w - - 0 1", "a1e1") == 0    # the bishop sees e1
+    # Later in the game it works more often, and less often when the opponent saw the
+    # piece where it stood before (the bishop on d4 sees a1, not e1).
+    late = next(term for start, term in AMBUSH_FROM_PLY if start <= 50)
+    assert chance(alone, "a1e1", ply=50) == pytest.approx(odds(AMBUSH_HEAVY, late))
+    assert chance("4k3/8/8/8/3b4/8/8/R5K1 w - - 0 1", "a1e1") == pytest.approx(
+        odds(AMBUSH_HEAVY, AMBUSH_ORIGIN_SEEN))
+    # A knight from two squares away, and a line opened by the piece that moves.
+    assert chance("4k3/8/8/8/3N4/8/8/6K1 w - - 0 1", "d4d6") == pytest.approx(odds(AMBUSH_NEAR))
+    assert chance("4k3/8/8/8/3N4/8/8/6K1 w - - 0 1", "d4c6") == 0
+    assert chance("4k3/8/8/8/4N3/8/8/4R1K1 w - - 0 1", "e4c3") == pytest.approx(
+        odds(AMBUSH_HEAVY, AMBUSH_UNCOVERED))
+    # Castling can do it too: the rook lands on f1.
+    assert chance("5k2/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1") == pytest.approx(
+        odds(AMBUSH_HEAVY, AMBUSH_UNCOVERED))
+
+
+def test_an_ambush_credit_counts_a_move_as_a_win_for_its_chance() -> None:
+    # Four scanned states, no king in danger. Move 0 is worth 0.1 everywhere and is an
+    # ambush with a chance of 0.4 in two states of the four. Move 1 is worth 0.15.
+    none = np.zeros((4, 2), dtype=bool)
+    values = np.array([[0.1, 0.15]] * 4)
+    ambush = np.array([[0.4, 0.0], [0.4, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    evidence = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, (),
+                        scan_ambush=ambush)
+    value, _ = weigh(evidence)
+    assert value == pytest.approx([0.1, 0.15])                       # off: the plain mean
+    value, _ = weigh(evidence, ambush=1.0)
+    assert value == pytest.approx([0.2 + 0.8 * 0.1, 0.15])           # a win one time in five
+    assert value[0] > value[1]
+    assert weigh(evidence, ambush=0.5)[0][0] == pytest.approx(0.1 + 0.9 * 0.1)
+    # A state where the move loses our king gives no credit and is not averaged over:
+    # the chance is taken over the three states where the king survives.
+    lost = none.copy()
+    lost[3, 0] = True
+    risky = Evidence(np.zeros(4, dtype=bool), lost, np.zeros(4, dtype=bool), lost, values, 4, (),
+                     scan_ambush=ambush)
+    chance = 0.8 / 3
+    assert weigh(risky, ambush=1.0)[0][0] == pytest.approx(-0.25 + 0.75 * (chance + (1 - chance) * 0.1))
+    # Evidence gathered without the ambush scan is weighed as before.
+    plain = Evidence(np.zeros(4, dtype=bool), none, np.zeros(4, dtype=bool), none, values, 4, ())
+    assert weigh(plain, ambush=1.0)[0] == pytest.approx([0.1, 0.15])
+
+
+def test_the_search_plays_an_ambush_when_nothing_better_is_on(start) -> None:
+    # Ra8 attacks the king along the last rank, and no black piece sees a8. The engine
+    # scores every quiet move alike, so without the switch Ra8 is one move among many.
+    states = rook_states("h3", "h4", "h5")
+    moves = fow_moves(states[0])
+    ra8 = moves.index(chess.Move.from_uci("a1a8"))
+    plain = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0))
+    assert plain.ambush == 0 and plain.values[ra8] == pytest.approx(0.0, abs=1e-6)
+    found = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0),
+                             ambush=1.0, ply=50)
+    late = next(term for start_ply, term in AMBUSH_FROM_PLY if start_ply <= 50)
+    chance = odds(AMBUSH_HEAVY, late)
+    assert found.move == moves[ra8] and found.ambush == pytest.approx(chance)
+    assert found.value == pytest.approx(chance, abs=1e-6)
+    others = [i for i in range(len(moves)) if i != ra8]
+    assert [found.values[i] for i in others] == pytest.approx([plain.values[i] for i in others])
+
+
+def test_a_style_preference_is_added_to_each_moves_value_before_the_choice(start) -> None:
+    states = rook_states("h3", "h4", "h5")
+    moves = fow_moves(states[0])
+    plain = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0))
+    best = moves.index(plain.move)
+    same = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0), style=[0.0] * len(moves))
+    assert same.move == plain.move and same.values == pytest.approx(plain.values)
+    # A small step against the best move leaves it best while it is clearly ahead of the
+    # rest, and a large one passes the choice to another move.
+    style = [0.0] * len(moves)
+    style[best] = -3.0
+    moved = stockfish_search(start(), states, moves, chess.WHITE, 1.0, random.Random(0), style=style)
+    assert moved.move != plain.move
+    assert moved.values[best] == pytest.approx(plain.values[best] - 3.0)
+    others = [i for i in range(len(moves)) if i != best]
+    assert [moved.values[i] for i in others] == pytest.approx([plain.values[i] for i in others])
 
 
 def test_returns_none_when_it_has_nothing_to_go_on(start) -> None:

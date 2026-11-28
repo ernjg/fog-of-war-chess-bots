@@ -167,6 +167,82 @@ last move and answered for 412 in the time it had; the others used equal odds.
 at the top of `opponent.py`; the shares used when cutting and topping up at the top of
 `belief.py`.
 
+### The belief net
+
+The weights above judge the opponent's moves as ordinary chess would. A second source of
+weights was learned from the arena itself (`prior.py`; the switch is `--prior-tau`, 0.3 by
+default, 0 turns it off): a small network, given what we see, says for every square we cannot see how
+likely each of the opponent's pieces is to stand there. It was trained on public replays,
+which carry the true boards, with the cross-entropy on the hidden squares as the loss
+(`tools/belief/`, which also has the scripts). Its input is the one the style network
+takes (`ViewMemory` in `style.py`: the last three views, the opponent's pieces last seen
+on squares now hidden and for how long, the move number, its piece counts), so the two
+share that code; the net is the same residual tower with a 7-way head per square, run with
+NumPy in about 2 ms.
+
+A position's score is the sum of the net's log odds over the squares hidden from us, and
+its factor is (1 - mix) + mix * exp(tau * (score - best score)), where `--prior-mix` (0.8 by
+default) is how far the net may go: with mix 0.8 no position loses more than 5 to 1 against
+the one the net likes best, a guard for the positions the net is confidently wrong about.
+With `--prior-mode multiply` (the default) the factor multiplies the weight the opponent
+model gives, for this turn only: the helper keeps it apart from the weights it carries from
+one set of positions to the next, so the factor is never counted twice (the `prior` command
+in `positions.cpp`, `Belief.apply_prior` in Python). With `--prior-mode replace` the net's
+weights stand on their own and the opponent model is not asked, which saves its engine time.
+The exact set is untouched either way: the net only says which of the possible positions
+are likely. Where the set is cut to the cap, the heaviest positions by the combined weight
+are kept.
+
+Measured by replaying our side of 30 arena games (946 decisions, the full set, the true
+position in it in 937) and reading off the probability each weighting gives the true
+position. The net was trained on 11,934 games (both sides of each): 3,994 recent games
+of every team and 7,940 older games of one team; held-out cross-entropy 0.356 per hidden
+square, 70% of hidden pieces on their square.
+
+| Weighting | Mean P(true) | Median | Mean log P(true) |
+| --- | --- | --- | --- |
+| Equal odds | 0.133 | 0.0095 | -4.69 |
+| Opponent model (v4) | 0.192 | 0.028 | -4.11 |
+| Net alone, tau 0.3 | 0.178 | 0.026 | -4.05 |
+| Opponent model times net, tau 0.15 | 0.218 | 0.040 | -3.86 |
+| Opponent model times net, tau 0.3 | 0.236 | 0.039 | -3.89 |
+| Opponent model times net, tau 0.5 | 0.249 | 0.029 | -4.19 |
+
+So the net alone is about as good as the opponent model, and on top of it, at a low
+temperature, it is clearly better by every measure. Higher temperatures are
+overconfident: the net's odds for different squares are taken as independent, which they
+are not, so a sum over 30 hidden squares overstates what it knows; tau 0.15 to 0.3 is
+where the gain sits. The gain is in the positions' weights more than in the king: of the
+37 decisions in which our king really was attacked, the weight such positions got rose
+from 0.79 to 0.80 on average, and the share of those decisions where it was under a fifth
+is 14% with and without the net.
+
+Better weights did not win games, though. In a 120-game match at 36+0.4 against v4
+(`bots/v4_a`, both listing orders) the bot with the net at tau 0.3, multiplied in, scored
+48-3-69, 41%. Its stderr says why: the net's factor sharpens the weights so much that the
+effective sample size collapses (median 66 against v4's 769 with 10,000 or more positions
+in the set, 8 against 20 with 100 to 1,000), so the search sees far fewer of the possible
+positions. Replaying those 120 games through the evaluator (4,665 decisions, with
+`FOW_EVAL_TEAM=run.sh` to pick our side of a local replay) shows the same thing from the
+other side: against v4's play the opponent model alone is already good (mean P(true)
+0.266, log P -3.10, 9.4% of the really-attacked decisions with under a fifth of the weight
+on attacked positions), and the net at tau 0.3 raises the mean to 0.297 but lowers the
+log-score to -3.14, halves the effective sample size and raises that tail to 13.9%. The
+floor is the answer to that: with mix 0.8 the log-score is -3.03, the effective sample
+size 0.041 of the set against 0.050 without the net, the tail 11.5%; on the arena games
+it keeps most of the gain (0.211 / -3.93 against 0.191 / -4.11) and leaves the tail where
+it was. In the match, tau 0.3 with mix 0.8 scored 60-9-51 against v4 over 120 games
+(53.8%, with 30-4-26 and 30-5-25 in the two listing orders), a swing of 13 points from
+the floorless run, and 64-4-52 (55.0%; 31-4-25 and 33-0-27) in a second run of the same
+setting. Over the 240 games that is 124-13-103, 54.4%, with the net ahead in all four
+listing orders. The standard error is 3.1 points, so the 95% interval is 48.2% to 60.5%,
+or about +30 Elo with an interval of -12 to +74; against the hypothesis of no difference
+the two-sided p-value is 0.16. The floorless run's 41.3% has an interval of 32.6% to 49.9%
+(p = 0.049). So the floor's effect is established, the gain over v4 is likely but not
+proven at this sample, and a further 240 games would be needed to halve the interval.
+Both runs shared the machine with another four-worker match (load average 50 to 90),
+which slows both sides alike. tau 0.3, multiply, mix 0.8 is the default.
+
 ### The position set
 
 Obscuro keeps every position consistent with what it has seen. In Python the update costs
@@ -687,7 +763,10 @@ brought back from this list on purpose.
   Neither factor touches the 16 in which the king took a checking piece that an unseen
   piece guarded. Replay: kings lost 46 down to 36, value lost 0.0376 up to 0.0383 (a
   difference of 0.0007, with a standard error of 0.0005).
-- **An opponent model that fits the opponents we meet.** The present one models good
+- **An opponent model that fits the opponents we meet.** Built: the belief net
+  (see [The belief net](#the-belief-net)) learns where the pieces really stand from the
+  arena's replays and is used as a factor on the weights. The rest of this entry is as it
+  was. The present model models good
   chess, and on its own gains nothing against the weaker teams. In the game above the
   opponent gave an easily blocked check from an unseen square and then took a pawn; the
   model put the real position at about 1% in a typical replay, where equal odds give

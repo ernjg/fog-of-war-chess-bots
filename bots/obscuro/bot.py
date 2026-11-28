@@ -28,8 +28,10 @@ from fow.obscuro.belief import Belief  # noqa: E402
 from fow.obscuro.engine import EnginePool  # noqa: E402
 from fow.obscuro.opponent import POLICY_SECONDS, OpponentPolicy  # noqa: E402
 from fow.obscuro.position_set import MAX_STATES as FULL_SET_STATES, PositionSet  # noqa: E402
+from fow.obscuro.prior import BeliefNet, prior_table  # noqa: E402
 from fow.obscuro.search import move_budget, own_placement, search  # noqa: E402
 from fow.obscuro.stockfish_search import stockfish_search  # noqa: E402
+from fow.obscuro.style import StyleNet, ViewMemory  # noqa: E402
 from fow.protocol import Agent, log, run  # noqa: E402
 from uniform_random import ObservationTracker, candidates  # noqa: E402  (starter kit)
 
@@ -41,6 +43,8 @@ MIN_BELIEF_STATES = 128       # the belief is not cut below this to save time
 POLICY_TIME_SHARE = 0.15      # of a move's time, at most, for judging the opponent's moves
 DEFAULT_ENGINE = _HERE / "stockfish" / "src" / "stockfish"  # where build.sh leaves it
 DEFAULT_POSITIONS = _HERE / "positions"                     # and the position-set helper
+DEFAULT_STYLE = _HERE / "style.npz"                         # the style network's weights, if any
+DEFAULT_PRIOR = _HERE / "belief_net.npz"                    # the belief net's weights
 ENGINE_START_SECONDS = 8.0    # the arena allows 15 s before "ready"
 ENGINE_RESTART_SECONDS = 3.0  # at most, on our clock, to replace an engine that died
 FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
@@ -50,7 +54,13 @@ FALLBACK_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
 class ObscuroAgent(Agent):
     def __init__(self, seed: int | None, max_states: int, move_time: float | None,
                  engine: Path | None = None, engine_count: int = 2, weigh_belief: bool = True,
-                 positions: Path | None = None):
+                 positions: Path | None = None, scan_every: bool = False,
+                 suicide_weight: float = 1.0, fresh_policy: bool = False,
+                 capture_bonus: float = 0.0, blunder_weight: float = 1.0,
+                 blunder_drop: float | None = None, hang_penalty: float = 0.0,
+                 style_net: Path | None = None, style_weight: float = 0.0,
+                 ambush: float = 0.0, prior_net: Path | None = None, prior_tau: float = 0.3,
+                 prior_replace: bool = False, prior_mix: float = 0.8):
         self.rng = random.Random(seed)
         self.max_states = max_states      # the cap of a belief kept in Python
         self.positions = positions        # the position-set helper, or None to do without
@@ -64,8 +74,55 @@ class ObscuroAgent(Agent):
         self.engine_start_seconds = 0.0  # how long the engines took to start, for restarts
         self.engine_deaths = 0           # engine losses reported in the log so far
         self.weigh_belief = weigh_belief  # False: every unseen opponent move counts alike
+        # Switches for the Stockfish search, off by default (see main). Only the ones that
+        # are on are passed to it.
+        self.search_options: dict = {}
+        if scan_every:
+            self.search_options["every"] = True
+        if suicide_weight > 1.0:
+            self.search_options["suicide_weight"] = suicide_weight
+        if blunder_weight > 1.0:
+            self.search_options["blunder_weight"] = blunder_weight
+            if blunder_drop is not None:
+                self.search_options["blunder_drop"] = blunder_drop
+        if hang_penalty > 0:
+            self.search_options["hang_penalty"] = hang_penalty
+        if ambush > 0:
+            self.search_options["ambush"] = ambush
+        # Switches for the weights, off by default and passed on only when on.
+        self.policy_options: dict = {}
+        if fresh_policy:
+            self.policy_options["fresh"] = True  # clear the engines' memory before the weights are asked
+        if capture_bonus > 0.0:
+            self.policy_options["capture_bonus"] = capture_bonus
         self.opponent_policy: OpponentPolicy | None = None
         self.policy_logged = (0, 0)      # its answered and asked counts at our last move
+        # A learned move preference that separates near-ties in the Stockfish search, off
+        # by default. Without its weights the bot plays as if the switch were off.
+        self.style_weight = style_weight
+        self.style_net: StyleNet | None = None
+        self.style: ViewMemory | None = None  # what the network is shown, kept per game
+        if style_weight > 0 and style_net is not None:
+            try:
+                self.style_net = StyleNet(style_net)
+            except Exception:
+                log(f"obscuro: no style network at {style_net}; playing without it")
+                traceback.print_exc(file=sys.stderr)
+
+        # The belief net (fow/obscuro/prior.py) weights the positions on top of the Stockfish
+        # opponent model, or in its place (prior_replace). Without its weights the bot plays
+        # as it would without the net.
+        self.prior_tau = prior_tau
+        self.prior_replace = prior_replace
+        self.prior_mix = prior_mix
+        self.prior_net: BeliefNet | None = None
+        self.prior_memory: ViewMemory | None = None  # what the net is shown, kept per game
+        if prior_net is not None:
+            try:
+                self.prior_net = BeliefNet(prior_net)
+            except Exception:
+                log(f"obscuro: no belief network at {prior_net}; playing without it")
+                traceback.print_exc(file=sys.stderr)
 
     def reset(self, color: bool, base: float, inc: float) -> None:
         self.side = color
@@ -81,7 +138,13 @@ class ObscuroAgent(Agent):
         # Where our pieces have stood: at the start and after each move of ours, with the
         # number of times. A position can only repeat if they stand as they did before.
         self.stood: Counter[str] = Counter()
-        log(f"obscuro: playing {'white' if color else 'black'} at {base:g}+{inc:g}")
+        self.style = ViewMemory(color) if self.style_net is not None else None
+        self.prior_memory = ViewMemory(color) if self.prior_net is not None else None
+        log(f"obscuro: playing {'white' if color else 'black'} at {base:g}+{inc:g}"
+            + (f", style preference weight {self.style_weight:g}" if self.style is not None else "")
+            + (f", belief net tau {self.prior_tau:g} mix {self.prior_mix:g} "
+               f"{'in place of' if self.prior_replace else 'on top of'} the opponent model"
+               if self.prior_memory is not None else ""))
         self.close()
         self.belief = self._new_belief(color)
         self.pool = self._start_engines()
@@ -168,6 +231,16 @@ class ObscuroAgent(Agent):
     def observe(self, obs: str) -> None:
         started = time.monotonic()
         self.tracker.observe(obs)
+        if self.style is not None:
+            try:
+                self.style.observe(obs)
+            except Exception:
+                self._drop_style()
+        if self.prior_memory is not None:
+            try:
+                self.prior_memory.observe(obs)
+            except Exception:
+                self._drop_prior()
         to_move = chess.WHITE if self.plies % 2 == 0 else chess.BLACK
         if self.plies == 0:
             self.stood[own_placement(obs, self.side)] += 1  # the starting position counts too
@@ -177,8 +250,11 @@ class ObscuroAgent(Agent):
             if not self.belief_ok:
                 raise RuntimeError("belief was unusable; rebuilding from the observation")
             self.belief.observe(obs, own_move=own_move,
-                                policy=None if own_move is not None else self._policy())
+                                policy=None if own_move is not None or self._prior_replaces()
+                                else self._policy())
             self._note_helper()
+            if own_move is None:
+                self._apply_prior(obs)
             seconds, states = self.belief.update_cost
             if own_move is None and states >= MIN_BELIEF_STATES:  # enough to measure by
                 self.state_seconds = seconds / states
@@ -195,7 +271,7 @@ class ObscuroAgent(Agent):
         if not self.weigh_belief or pool is None or pool.ready_count() == 0:
             return None
         if self.opponent_policy is None or self.opponent_policy.pool is not pool:
-            self.opponent_policy = OpponentPolicy(pool)
+            self.opponent_policy = OpponentPolicy(pool, **self.policy_options)
             self.policy_logged = (0, 0)
         self.opponent_policy.seconds = min(POLICY_SECONDS, POLICY_TIME_SHARE * self.move_seconds)
         return self.opponent_policy
@@ -239,6 +315,16 @@ class ObscuroAgent(Agent):
                 traceback.print_exc(file=sys.stderr)
                 move = self._fallback_move(moves)
         self.stood[own_placement(self.tracker.current, self.side, move)] += 1
+        if self.style is not None:
+            try:
+                self.style.note_move(move, self.tracker.current)
+            except Exception:
+                self._drop_style()
+        if self.prior_memory is not None:
+            try:
+                self.prior_memory.note_move(move, self.tracker.current)
+            except Exception:
+                self._drop_prior()
         self.tracker.record_move(move)
         self.last_move = move
         return move.uci()
@@ -355,8 +441,14 @@ class ObscuroAgent(Agent):
                 return None
             budget = deadline - time.monotonic()
             weights = self.belief.weights if self.belief.weighted else None
+            options = self.search_options
+            if "ambush" in options:
+                options = {**options, "ply": self.plies}  # the ply of the move being chosen
+            preference = self._style_preference(moves)
+            if preference is not None:
+                options = {**options, "style": preference}
             result = stockfish_search(pool, self.belief.states, moves, self.side, budget,
-                                      self.rng, repeat_counts, weights)
+                                      self.rng, repeat_counts, weights, **options)
         except Exception:
             log("obscuro: stockfish search failed")
             traceback.print_exc(file=sys.stderr)
@@ -374,8 +466,46 @@ class ObscuroAgent(Agent):
             f"roots={result.roots}/{result.sampled} depth={depth} eng={pool.ready_count()} "
             f"repairs={self.belief.repairs} budget={budget:.2f}s "
             f"belief_update={spent:.2f}s" + self._policy_note()
+            + (f" ambush={result.ambush:.2f}" if result.ambush >= 0.005 else "")
             + (" repeat_avoided" if result.repeat_avoided else ""))
         return result.move
+
+    def _style_preference(self, moves: list[chess.Move]) -> list[float] | None:
+        """What the style network takes off each move's value: nothing for its favourite,
+        more for each move it finds less likely. None when the switch is off or fails."""
+        if self.style is None:
+            return None
+        try:
+            return [self.style_weight * float(p) for p in self.style_net.preferences(self.style, moves)]
+        except Exception:
+            self._drop_style()
+            return None
+
+    def _prior_replaces(self) -> bool:
+        """Whether the belief net stands in for the opponent model this game."""
+        return self.prior_memory is not None and self.prior_replace
+
+    def _apply_prior(self, obs: str) -> None:
+        """Weight the positions by the belief net, after an opponent move."""
+        if self.prior_memory is None or self.prior_net is None:
+            return
+        try:
+            table = prior_table(self.prior_net, self.prior_memory)
+            self.belief.apply_prior(table, self.prior_tau, self.prior_replace, obs, self.prior_mix)
+        except Exception:
+            self._drop_prior()
+
+    def _drop_prior(self) -> None:
+        """The belief net failed: weight the rest of the game as without it."""
+        log("obscuro: belief net failed, playing on without it")
+        traceback.print_exc(file=sys.stderr)
+        self.prior_memory = None
+
+    def _drop_style(self) -> None:
+        """The style preference failed: play the rest of the game without it."""
+        log("obscuro: style preference failed, playing on without it")
+        traceback.print_exc(file=sys.stderr)
+        self.style = None
 
     def _policy_note(self) -> str:
         """For the log: of the positions the opponent policy was asked about since our
@@ -459,12 +589,67 @@ def main() -> None:
     parser.add_argument("--positions", default=os.environ.get("FOW_POSITIONS", str(DEFAULT_POSITIONS)),
                         help="position-set helper binary (default: $FOW_POSITIONS, else the one "
                              "build.sh makes); 'off' keeps the set in Python, capped at --max-states")
+    parser.add_argument("--scan-every", action="store_true",
+                        help="when the set has at most 256 positions, check every one of them "
+                             "instead of only those that receive a draw")
+    parser.add_argument("--suicide-weight", type=float, default=1.0,
+                        help="how many times a position counts for a move that loses the king "
+                             "in it (default 1: no extra weight)")
+    parser.add_argument("--blunder-weight", type=float, default=1.0,
+                        help="how many times a position counts for a move that is a blunder "
+                             "in it, when the moves are averaged (default 1: no extra weight)")
+    parser.add_argument("--blunder-drop", type=float, default=None,
+                        help="how far below the best move a move's value must be on a "
+                             "position to count as a blunder there (default 0.3)")
+    parser.add_argument("--hang-penalty", type=float, default=0.0,
+                        help="lower the value of a piece move by this much times the share "
+                             "of likely positions in which the piece can be taken at a "
+                             "loss (default 0: no penalty)")
+    parser.add_argument("--fresh-policy", action="store_true",
+                        help="clear the engines' memory before they rate the opponent's moves")
+    parser.add_argument("--capture-bonus", type=float, default=0.0,
+                        help="raise the value of an opponent's capture by this much for each "
+                             "point of the piece it takes, when its moves are rated "
+                             "(default 0: Stockfish's scores alone; 0.05 fits the arena's "
+                             "public replays)")
+    parser.add_argument("--style-weight", type=float, default=0.0,
+                        help="lower a move's value by this much for each step (natural log "
+                             "of the odds) the style network finds it less likely than its "
+                             "favourite (default 0: the network is not used)")
+    parser.add_argument("--ambush", type=float, default=0.0,
+                        help="credit a move with its chance of winning at once by attacking "
+                             "the king from where the opponent cannot see the attacker, "
+                             "times this (default 0: no credit; 1: the chance as measured "
+                             "on the arena's public replays)")
+    parser.add_argument("--prior-tau", type=float, default=0.3,
+                        help="weight the possible positions by the belief network: a position's "
+                             "factor is (1 - mix) + mix * exp(tau * its log odds) "
+                             "(default 0.3; 0: the network is not used)")
+    parser.add_argument("--prior-mode", choices=("replace", "multiply"), default="multiply",
+                        help="'replace': the network's weights stand in for the Stockfish opponent "
+                             "model, which is then not asked; 'multiply': both (default multiply)")
+    parser.add_argument("--prior-mix", type=float, default=0.8,
+                        help="how far the network's factor goes: with mix 0.8 no position loses more "
+                             "than 5 to 1 against the one the network likes best (default 0.8; 1: no floor)")
+    parser.add_argument("--prior-net", default=str(DEFAULT_PRIOR),
+                        help="the belief network's weights, used when --prior-tau is above 0")
+    parser.add_argument("--style-net", default=str(DEFAULT_STYLE),
+                        help="the style network's weights, used when --style-weight is above 0")
     args = parser.parse_args()
     off = ("", "off", "none", "0")
     engine = None if args.stockfish.strip().lower() in off else Path(args.stockfish).expanduser().resolve()
     positions = None if args.positions.strip().lower() in off else Path(args.positions).expanduser().resolve()
     agent = ObscuroAgent(args.seed, args.max_states, args.move_time, engine, max(1, args.engines),
-                         weigh_belief=not args.equal_odds, positions=positions)
+                         weigh_belief=not args.equal_odds, positions=positions,
+                         scan_every=args.scan_every, suicide_weight=args.suicide_weight,
+                         fresh_policy=args.fresh_policy, capture_bonus=args.capture_bonus,
+                         blunder_weight=args.blunder_weight, blunder_drop=args.blunder_drop,
+                         hang_penalty=args.hang_penalty,
+                         style_net=Path(args.style_net).expanduser().resolve(),
+                         style_weight=args.style_weight, ambush=args.ambush,
+                         prior_net=Path(args.prior_net).expanduser().resolve() if args.prior_tau > 0 else None,
+                         prior_tau=args.prior_tau, prior_replace=args.prior_mode == "replace",
+                         prior_mix=args.prior_mix)
     atexit.register(agent.close)
     run(agent)
 
