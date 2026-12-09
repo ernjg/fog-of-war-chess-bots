@@ -10,8 +10,8 @@ the working bot has moved on, so a new idea can always be measured against it.
 | --- | --- | --- | --- | --- | --- |
 | 2 | `obscuro_v2` | 2026-11-11 | It keeps a set of possible positions and solves a two-move game over them with PCFR+. Leaves are scored by material and visible squares. It does not use Stockfish. | 210 wins, 19 draws, 331 losses (39%) | Commit `6c25320` |
 | 3 | `obscuro_v3` | 2026-11-13 | It adds the Stockfish search. Stockfish scores our moves in up to 64 of the possible positions and the bot plays the best average. The PCFR+ search stays as the fallback. | 32 wins, 4 draws, 40 losses (45%) | Upload ZIP, SHA-256 `f6c4b2bdca0d4053467aef085b8e6b909dfa756a60757920a1b059253066a2a9` |
-| 4 | `obscuro_v4` | 2026-11-14 | It adds weights on the possible positions, taken from how Stockfish rates the opponent's moves, and a C++ helper that keeps every possible position. | 158 wins, 12 draws, 92 losses (63%) on 2026-11-15, still live | Upload ZIP, SHA-256 `458eef63afa3ff5cbfcd350c45d4edd411a1ac3553ec1514e8895a0f41383c78` |
-| 5 | `bots/obscuro` (to be frozen as `obscuro_v5`) | 2026-11-28 | It adds the belief net: a small convolutional network trained on 11,934 public replays with their true boards says where the opponent's hidden pieces are likely to be, and its factor (floored at 5 to 1, tau 0.3) multiplies the Stockfish opponent model's weights. See "The belief net" in `docs/obscuro.md`. | Locally 124 wins, 13 draws, 103 losses against `obscuro_v4` over 240 games at 36+0.4 (54.4%, 95% interval 48.2% to 60.5%), ahead in all four listing orders; arena record to be filled in | `dist/obscuro.zip`, SHA-256 `50735ea1aee35c5cbd17423b58a894b3dc77b3af53c50a9f6631a39918a7dee8` |
+| 4 | `obscuro_v4` | 2026-11-14 | It adds weights on the possible positions, taken from how Stockfish rates the opponent's moves, and a C++ helper that keeps every possible position. | 1,414 wins, 71 draws, 1,153 losses (55%) | Upload ZIP, SHA-256 `458eef63afa3ff5cbfcd350c45d4edd411a1ac3553ec1514e8895a0f41383c78` |
+| 5 | `obscuro_v5` | 2026-11-28 | It adds the belief net: a small convolutional network trained on 11,934 public replays with their true boards says where the opponent's hidden pieces are likely to be, and its factor (floored at 5 to 1, tau 0.3) multiplies the Stockfish opponent model's weights. See "The belief net" in `docs/obscuro.md`. | Locally 124 wins, 13 draws, 103 losses against `obscuro_v4` over 240 games at 36+0.4 (54.4%, 95% interval 48.2% to 60.5%), ahead in all four listing orders. On the arena 768 wins, 46 draws, 622 losses (55%) on 2026-12-09, still live | Commit `9d9e04e`. Upload ZIP, SHA-256 `50735ea1aee35c5cbd17423b58a894b3dc77b3af53c50a9f6631a39918a7dee8` |
 
 The percentage is the score, with a draw counted as half a win.
 
@@ -22,12 +22,11 @@ it.
 `obscuro_v2` loses some local games on time, for example at 30+0.5 and at 36+0.4. It does
 not count its belief update against the clock. That was fixed after its upload.
 
-Version 5 was uploaded on 2026-11-28 (first arena game 20:41 UTC) and is to be frozen as
-`obscuro_v5` (see "Freezing a new version"); its arena record goes in the row above once
-it has a few hundred games. The row's checksum is of the uploaded ZIP; a ZIP built again
-from the same commit differs in bytes (timestamps) but not in play. What comes after it is
-planned under Next in `docs/obscuro.md`, with `obscuro_v5` as the fixed opponent to
-measure it against.
+Version 5 was uploaded on 2026-11-28 (first arena game 20:41 UTC). The files in its upload
+ZIP are the files of commit `9d9e04e`, byte for byte. The row's checksum is of the uploaded
+ZIP. A ZIP built again from the same commit differs in bytes (timestamps) but not in play.
+What comes after it is planned under Next in `docs/obscuro.md`, with `obscuro_v5` as the
+fixed opponent to measure it against.
 
 ## What frozen means
 
@@ -36,10 +35,16 @@ are the uploaded bot folder, and the inner folder `obscuro_v<N>` is the uploaded
 `fow/obscuro` package, byte for byte. Only the lines that name that package were changed:
 7 lines in v3 and 10 in v4. The v2 upload was not kept. `obscuro_v2` is taken in the same
 way from commit `6c25320`, the last commit before that upload, with 2 lines changed.
+`obscuro_v5` is taken from commit `9d9e04e`, with 13 lines changed beside `bot.py`. Its
+inner folder also names the package in 4 comment lines (`belief.py` line 148,
+`position_set.py` line 243, `prior.py` line 9 and `stockfish_search.py` line 587). Those
+were changed in the same way, so its inner folder differs from the upload in those 4 lines
+and in nothing that runs. It also carries the belief net's weights, `belief_net.npz`.
 
 A frozen bot runs only its own code. It shares three things with the working bot:
 `fow/__init__.py`, `fow/protocol.py` and the starter kit. A change to any of them changes
-every frozen bot as well. The protocol test also runs `obscuro_v3` and `obscuro_v4` with
+every frozen bot as well. The protocol test also runs `obscuro_v3`, `obscuro_v4` and
+`obscuro_v5` with
 `tests/fake_uci_engine.py`. If a change to that file breaks those rows, fix the test file
 and never the frozen bot.
 
@@ -59,7 +64,8 @@ second time.
 
 ## Playing versions against each other
 
-`obscuro_v3`, `obscuro_v4` and the working bot each need their own Stockfish. A bot without
+`obscuro_v3`, `obscuro_v4`, `obscuro_v5` and the working bot each need their own Stockfish.
+A bot without
 one plays its older PCFR+ search and does not fail, so a comparison can be wrong without any
 error.
 
@@ -70,20 +76,22 @@ error.
    bash bots/obscuro/fetch_stockfish.sh
    bash bots/obscuro_v3/fetch_stockfish.sh
    bash bots/obscuro_v4/fetch_stockfish.sh
+   bash bots/obscuro_v5/fetch_stockfish.sh
    ```
 
-   All three scripts name the same release today, `sf_19`. While that holds, copying one
+   All four scripts name the same release today, `sf_19`. While that holds, copying one
    fetched folder gives the same result without another download, for example
    `cp -R bots/obscuro/stockfish bots/obscuro_v3/stockfish`.
 
 2. Build each bot with its own script. Each run must end with `build: STOCKFISH OK`. The
-   working bot and `obscuro_v4` also print `build: POSITION SET OK`. On a Mac whose linker
-   cannot find the SDK, set `SDKROOT` first as `docs/obscuro.md` describes.
+   working bot, `obscuro_v4` and `obscuro_v5` also print `build: POSITION SET OK`. On a Mac
+   whose linker cannot find the SDK, set `SDKROOT` first as `docs/obscuro.md` describes.
 
    ```sh
    bash bots/obscuro/build.sh
    bash bots/obscuro_v3/build.sh
    bash bots/obscuro_v4/build.sh
+   bash bots/obscuro_v5/build.sh
    ```
 
 3. Check that a bot starts its own engines. The line it prints must name a binary inside
@@ -94,8 +102,8 @@ error.
    ```
 
 4. Play. Leave `FOW_STOCKFISH` and `FOW_POSITIONS` unset. Every bot that uses Stockfish
-   reads the first, and `obscuro_v4` and the working bot read the second, so they would
-   all share one binary.
+   reads the first, and `obscuro_v4`, `obscuro_v5` and the working bot read the second, so
+   they would all share one binary.
 
    ```sh
    uv run tools/tournament.py obscuro obscuro_v4 --games 10 --base 36 --inc 0.4
