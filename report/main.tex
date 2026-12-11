@@ -1,0 +1,140 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{caption}
+
+% Placeholder marker: remove every \todo before submission.
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\title{Fog of War Chess: \todo{bot name or title}\\
+  \large 6.7980 Topics in Multiagent Learning, Fall 2026 \\ Final project report}
+\author{Team Magnus Monte Carlsen \\
+  \todo{member 1} \and \todo{member 2} \and \todo{member 3}}
+\date{\todo{date}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\todo{Four to six sentences: what the bot is, where it finished on the arena, the one result that mattered most, and the one negative result that mattered most.}
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+\todo{The game in two sentences (what is seen, how the king is lost). The arena and its rules in two sentences. What this report covers.}
+
+% ---------------------------------------------------------------------------
+\section{Contributions}
+\todo{One paragraph per member, as the rubric requires: who built what, who ran what, who wrote what.}
+
+\subsection{AI statement}
+\todo{Which parts were done with AI assistance and exactly what the AI did, version by version (2 to 5) and experiment by experiment. Source: docs/report\_notes.md, section ``What the AI did and what people did on version 5''. Add the same for v2--v4, the PCFR+ experiments and the eBotI experiments.}
+
+% ---------------------------------------------------------------------------
+\section{How the bot works}
+\todo{Architecture figure here (figures/architecture.pdf): belief set, opponent model, Stockfish scoring, decision rule, clock.}
+
+\subsection{Belief: the set of consistent positions}
+\todo{Exact set, 200k cap, how it is filtered each ply, how often the true board is in it.}
+
+\subsection{Opponent model and weights}
+\todo{One-ply Stockfish softmax, temperature, mix with uniform; the likelihood it assigns to real opponent moves.}
+
+\subsection{The belief net (v5)}
+\todo{Data, architecture, training, how its factor multiplies the weights, the temperature and the floor.}
+
+\subsection{Move selection}
+\todo{Sampled states, MultiPV scoring, value $= -\mathrm{risk} + (1-\mathrm{risk})\cdot\mathrm{mean}$, the king-attacked weight, the clock rule.}
+
+\subsection{The PCFR+ search (v2 and fallback)}
+\todo{Depth-2 subgame over the set, information sets, predictive CFR+, last iterate.}
+
+% ---------------------------------------------------------------------------
+\section{Course topics behind the design}
+\todo{Extensive-form games and information sets; regret minimisation and CFR; decision-time planning with a learned belief; opponent modelling; calibration; exploitability and why equilibrium play lost to a best response here.}
+
+% ---------------------------------------------------------------------------
+\section{Versions and arena results}
+\todo{Table: version, date, what it added, arena W-D-L, score with 95\% interval. Figure: rating over time (figures/rating.pdf).}
+
+\begin{table}[h]
+\centering
+\caption{Arena record by version. \todo{fill from docs/versions.md and the arena API}}
+\begin{tabular}{llrrrr}
+\toprule
+Version & What it added & W--D--L & Games & Score & 95\% CI \\
+\midrule
+v2 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
+v3 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
+v4 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
+v5 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{What we tried, why, and how it worked}
+\todo{One subsection per line of work. Each: the idea, the theory for why it should help, the match result with its interval, and the explanation of the outcome. Negative results get the same space as positive ones.}
+
+\subsection{Stockfish at the leaves of the PCFR+ game}
+\todo{docs/experiments/stockfish-leaf-pcfr.md: 113-0-7 vs material control, 24-1-95 vs v4.}
+
+\subsection{Weighted roots in the PCFR+ game}
+\todo{docs/experiments/weighted-pcfr.md: 77-0-43 vs unweighted, 39-2-79 vs v4.}
+
+\subsection{The belief net}
+\todo{docs/report\_notes.md: 41.3\% without the floor, 54.4\% with it over 240 games; offline belief quality table.}
+
+\subsection{Search and aggregation variants}
+\todo{APPROACHES.md sections 1--7: full Obscuro search, breadth, CVaR, uniform risk, exact risk, model boosts, time.}
+
+\subsection{King safety and material pricing}
+\todo{APPROACHES.md sections 8--17: empirical hazard, recalibration, king price, safe-first rule, material hazard; the Greek Gift study.}
+
+\subsection{Switch experiments at 1,000 games}
+\todo{results/big: capture bonus, hang penalty, ambush credit, guard, fog08.}
+
+% ---------------------------------------------------------------------------
+\section{Ablations}
+\todo{Table: each component on and off, opponent, time control, W-D-L, score $\pm$ SE, difference from control in standard errors. Include the leader's version history as an external ablation if it stays in.}
+
+\begin{table}[h]
+\centering
+\caption{Component ablations. \todo{fill}}
+\begin{tabular}{llrrr}
+\toprule
+Configuration & Opponent & W--D--L & Score $\pm$ SE & $\Delta$ vs control (SE) \\
+\midrule
+\todo{} & & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Statistical method}
+\todo{Binomial standard error, 95\% intervals, p-values against 0.5, Elo conversion, the self-match baseline (51.5\% over 1,000 games), both listing orders, controls, why a 3-point effect needs about 2,200 games, the overloaded-machine lesson.}
+
+% ---------------------------------------------------------------------------
+\section{Analysis of losses}
+\todo{Every loss is a king taken by an unseen piece; the belief's calibration at the fatal decisions; the material leak; what the leader does differently. Figure: loss anatomy (figures/losses.pdf).}
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+\todo{What moved the score (Stockfish, the opponent-model weights), what did not (everything routed through risk aggregation or the belief weights alone), and what we would build next.}
+
+% ---------------------------------------------------------------------------
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\appendix
+\section{Reproducing the experiments}
+\todo{Commands: uv sync, uv run pytest, tools/tournament.py, tools/package.py; where the replays and logs live.}
+
+\end{document}
