@@ -28,6 +28,12 @@ ZIP. A ZIP built again from the same commit differs in bytes (timestamps) but no
 What comes after it is planned under Next in `docs/obscuro.md`, with `obscuro_v5` as the
 fixed opponent to measure it against.
 
+A separate local trial of that first step is recorded in
+[Stockfish leaves in two-ply PCFR+](experiments/stockfish-leaf-pcfr.md). It scored
+113-0-7 against material-only PCFR+ but 24-1-95 against frozen v4, over 120 games
+per opponent at 36+0.4. It was never uploaded. The report and compact results
+document that experiment; its implementation is not added to this branch.
+
 ## What frozen means
 
 A frozen bot is one folder, `bots/obscuro_v<N>`. For v3 and v4 the files beside `bot.py`
