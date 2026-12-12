@@ -9,8 +9,16 @@
 \usepackage{hyperref}
 \usepackage{xcolor}
 \usepackage{caption}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
 
-% Placeholder marker: make sure to implemented every \todo before submission!
+% Skeleton. Each \plan block is the brief for that section: what goes in, the numbers it
+% rests on, the source file. Replace with prose; remove every \plan before submission.
+\newcommand{\plan}[1]{\begin{quote}\small\color{blue!60!black}#1\end{quote}}
+
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
 \title{Fog of War Chess: \todo{bot name/team?/title}\\
@@ -25,119 +33,303 @@
 \begin{document}
 \maketitle
 
-\begin{abstract}
-\todo{Four to six sentences: what the bot is, where it finished on the arena, the one result that mattered most, and the one negative result that mattered most.}
-\end{abstract}
 
-% ---------------------------------------------------------------------------
+
+% ===========================================================================
 \section{Introduction}
-\todo{The game in two sentences (what is seen, how the king is lost). The arena and its rules in two sentences. What this report covers.}
 
-% ---------------------------------------------------------------------------
-\section{Contributions}
-\todo{One paragraph per member, as the rubric requires: who built what, who ran what, who wrote what.}
+Our project was a bot for the Fog of War chess arena.\footnote{\url{https://www.mit.edu/~6.7980/fow/}}
+We started from Obscuro~\cite{zhang2026obscuro} and set out to answer one question about it: how much of its strength comes from the
+game-theoretic search, and how much from keeping an exact set of possible positions and
+evaluating them well. Obscuro's own ablations hint that the evaluator matters more, but
+they were run against adaptive opponents, and the arena is a pool of fixed bots. So we
+built the exact position set, then the equilibrium search on top of it and a plain
+expected-value policy on top of it, and let the arena and a few hundred local matches
+decide between them. Along the way we replayed every arena game we lost to learn what the
+winning design still gets wrong, and used the arena's public replays to learn a model of
+where opponents' hidden pieces stand.
 
-\subsection{AI statement}
-\todo{Which parts were done with AI assistance and exactly what the AI did, version by version (2 to 5) and experiment by experiment. Source: docs/report\_notes.md, section ``What the AI did and what people did on version 5''. Add the same for v2--v4, the PCFR+ experiments and the eBotI experiments.}
+Playing without seeing most of the board comes down to two problems: keeping track of
+where the opponent's pieces might be, and choosing a move given that uncertainty. We
+treated them separately and built the bot around that split.
 
-% ---------------------------------------------------------------------------
-\section{How the bot works}
-\todo{Architecture figure here (figures/architecture.pdf): belief set, opponent model, Stockfish scoring, decision rule, clock.}
+For the first problem, the bot keeps every board position consistent with what it has
+observed and weights each by how likely the opponent's hidden moves were. The weights come
+from a one-ply Stockfish model of the opponent and, in the current bot, from a small neural
+network trained on public arena replays to predict where hidden pieces stand.
 
-\subsection{Belief: the set of consistent positions}
-\todo{Exact set, 200k cap, how it is filtered each ply, how often the true board is in it.}
+For the second problem, we tried two approaches. One computes an equilibrium strategy over
+the possible positions, using PCFR+ on a shallow subgame and later a reimplementation of
+Obscuro's search. The other picks the move with the best expected Stockfish evaluation
+across the possible positions, counting any move that exposes the king as a loss. The
+second approach won every comparison we ran, and the bot built on it scores 0.55 on the
+arena. Arena opponents do not adapt to us, so an equilibrium's protection against
+exploitation is worth nothing, while the depth it costs the evaluator decides games.
 
-\subsection{Opponent model and weights}
-\todo{One-ply Stockfish softmax, temperature, mix with uniform; the likelihood it assigns to real opponent moves.}
+Most of our remaining losses look the same: the king is taken by a piece we never saw,
+usually after we had already lost material to pieces our belief considered unlikely. We
+tested sixteen fixes aimed at that, from reweighting the belief to charging more for king
+risk, and none changed the score. Section~3 describes the bot, Section~4 how we measured,
+Section~5 the comparison between the two approaches, Sections~6 and~7 the losses and the
+fixes, and Section~8 what the strongest bot on the arena does differently.
 
-\subsection{The belief net (v5)}
-\todo{Data, architecture, training, how its factor multiplies the weights, the temperature and the floor.}
+\section{Related work}
+\plan{Half a page, one paragraph each. Obscuro (Zhang and Sandholm): exact set, growing
+tree, PCFR+, safe resolving, purification; what its ablations say (evaluator worth more
+than any search component: 81.9\% vs 53--70\%). Parker, Nau and Subrahmanian 2006:
+expectation beats paranoia in Kriegspiel. Greek Gift, the arena leader: same architecture
+as ours, studied from its replays in Section~8. Define here, once: time control notation
+(180+2 = 180 s plus 2 s a move; 36+0.4 and 60+1 are the scaled-down local clocks), score
+(wins plus half draws over games), W--D--L.}
 
-\subsection{Move selection}
-\todo{Sampled states, MultiPV scoring, value $= -\mathrm{risk} + (1-\mathrm{risk})\cdot\mathrm{mean}$, the king-attacked weight, the clock rule.}
+% ===========================================================================
+\section{The bot}
+\plan{Two pages with Figure 1. Written as what the bot is now; the small table at the end
+says what changed at each upload. Each subsection opens with what the component does and
+closes with the one number that shows it matters.}
 
-\subsection{The PCFR+ search (v2 and fallback)}
-\todo{Depth-2 subgame over the set, information sets, predictive CFR+, last iterate.}
+\begin{figure}[h]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/architecture}}
+\caption{One move. The dashed path is used when Stockfish is unavailable.}
+\end{figure}
 
-% ---------------------------------------------------------------------------
-\section{Course topics behind the design}
-\todo{Extensive-form games and information sets; regret minimisation and CFR; decision-time planning with a learned belief; opponent modelling; calibration; exploitability and why equilibrium play lost to a best response here.}
+\subsection{The set of possible positions}
+\plan{Every position consistent with every observation, filtered exactly after each ply
+by a C++ helper: move generation under the referee's rules, a hash index, cap 200{,}000;
+when the cap bites the heaviest 75\% are kept and the rest sampled. Python fallback at
+1{,}500, repair when an observation empties the set, top-up of a thin sample. This set is
+the information set of the extensive-form game. Number: the true position is in the set at
+42\% of decisions with a Python set of 800, 93\% with the full set (2{,}675 replayed arena
+decisions).}
 
-% ---------------------------------------------------------------------------
-\section{Versions and arena results}
-\todo{Table: version, date, what it added, arena W-D-L, score with 95\% interval. Figure: rating over time (figures/rating.pdf).}
+\subsection{Weights: which positions are likely}
+\plan{Opponent model: Stockfish depth 1 on each parent position, softmax at temperature
+0.06 mixed 80/20 with uniform, Bayes update $w(\text{child}) \propto \sum
+w(\text{parent})\,P(\text{move}\mid\text{parent})$; 2\% kept for a parent that could have
+taken our king. This is a quantal-response model of the opponent; it makes the move
+actually played 2.05 times as likely as uniform on 4{,}783 arena moves. Belief net: 56
+input planes (last three views, pieces last seen on now-hidden squares and their age, move
+number, piece counts), 6 residual blocks of 64 channels, 476k parameters, 7-way softmax
+per square, cross-entropy on hidden squares, 11{,}934 games both sides, 5\% of games held
+out, 0.356 nats per hidden square, 70\% top-1 on hidden pieces. Factor
+$(1-m)+m\,e^{\tau(s-s_{\max})}$, $\tau=0.3$, $m=0.8$ (no position loses more than 5:1),
+applied per turn on top of the carried weights. 2 ms in NumPy. Planning against a belief
+learned from data in which the hidden state is known.}
+
+\subsection{The decision}
+\plan{256 positions drawn by weight; each classified (legal / loses the king / Fog-only
+castling); the 64 heaviest searched with MultiPV to depth 12 by two engines sharing the
+time; value $\tanh(cp/600)$; $\text{value} = -\text{risk} + (1-\text{risk})\,\text{mean}$
+where risk is the weighted share of positions in which the move loses the king; positions
+with our king attacked count six times (fitted on 1{,}053 decisions so predicted king
+losses match realised ones). Fog corrections (stalemate loses, castling out of check, the
+99-ply draw), repetition rule when ahead, fallback move, clock rule
+$\min(\text{rem}/30+0.8\,\text{inc}, \text{rem}/5)$ with the belief update charged to the
+move. Define the value scale once: $-1$ lost, $+1$ won.}
+
+\subsection{The equilibrium alternative}
+\plan{The depth-two game: up to 200 positions as chance outcomes, one information set for
+us, opponent information sets keyed by its observation and legal replies, leaves
+$\tanh((\text{material}+0.05\,\text{visible})/5)$, alternating predictive regret
+matching$^+$, last iterate, Nash gap of the subgame below $10^{-3}$. This was the first
+bot's search and remains the fallback when Stockfish is absent; Section~5 is about why it
+is not the main line.}
 
 \begin{table}[h]
 \centering
-\caption{Arena record by version. \todo{fill from docs/versions.md and the arena API}}
+\caption{What changed at each upload, and the arena record of each. Scores are against a
+rating-matched pool and are not comparable across rows; the rating column is. Game log of
+2026-12-11.}
 \begin{tabular}{llrrrr}
 \toprule
-Version & What it added & W--D--L & Games & Score & 95\% CI \\
+Upload & Change & W--D--L & Games & Score & Rating at end \\
 \midrule
-v2 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
-v3 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
-v4 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
-v5 & \todo{} & \todo{} & \todo{} & \todo{} & \todo{} \\
+Nov 11 & Depth-two PCFR+ game, material leaves & 210--19--331 & 560 & 0.39 & \textcolor{red}{[?]} \\
+Nov 13 & Stockfish evaluation on 64 sampled positions & 32--4--40 & 76 & 0.45 & \textcolor{red}{[?]} \\
+Nov 14 & Opponent-model weights, full set in C++ & 1414--71--1153 & 2638 & 0.55 & 1830 \\
+Nov 28 & Belief net on the weights (live) & 907--50--725 & 1682 & 0.55 & 1765 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-% ---------------------------------------------------------------------------
-\section{What we tried, why, and how it worked}
-\todo{One subsection per line of work. Each: the idea, the theory for why it should help, the match result with its interval, and the explanation of the outcome. Negative results get the same space as positive ones.}
+% ===========================================================================
+\section{How results are measured}
+\plan{Half a page. Harness: paused opponent, both listing orders, alternating colours;
+each uploaded bot frozen with checksummed files as a fixed opponent. Standard error
+$\sqrt{p(1-p)/n}$: 0.064 at 60 games, 0.041 at 150, 0.031 at 240. Self-match of the
+Stockfish bot against its own code: 0.515 over 1{,}000 games at 36+0.4 (within one SE of
+parity; White 0.547). A three-point difference needs about 2{,}200 games; one machine
+plays 150 a day at 60+1, so only the arena can judge small changes. Every variant match
+has a control on the same machine and day. Catastrophes are counted rather than averaged:
+a per-move metric favoured a variant by 11\% that lost 5--9. Statistics stay simple;
+intervals where a claim rests on them. The load-average anecdote is cut.}
 
-\subsection{Stockfish at the leaves of the PCFR+ game}
-\todo{docs/experiments/stockfish-leaf-pcfr.md: 113-0-7 vs material control, 24-1-95 vs v4.}
+% ===========================================================================
+\section{Equilibrium search against opponents that do not adapt}
+\plan{One and a half pages; the main finding, finding first. Three attempts to make the
+game-theoretic search the main line, each closer to Obscuro, each beating its own control
+and losing to the Stockfish bot, all at 36+0.4 unless said: (1) Stockfish depth-1 leaves in
+the depth-two game: 113--0--7 vs material leaves, 24--1--95 vs the Stockfish bot (120 games
+each). (2) Posterior root weights in that game: 77--0--43 vs unweighted (the paired test of
+weighting), 39--2--79 vs the Stockfish bot. (3) Obscuro's pipeline (roots to a minimum
+information-set size, KLUSS histories, one-sided growing tree, PCFR+ with safe resolving,
+purified play), Python then C++, 370k--750k nodes a move at 180+2: 0--10, 1--9, 3--7, with
+the caveats stated (ten-game matches stopped early; four engines against two; run on a
+loaded machine). One clause per term. Theory, stated correctly: an equilibrium strategy
+guarantees the game value against every opponent and exploits none; its price here is a
+depth-1 evaluator at a million leaves against depth 8--12 on 64 positions; the arena's
+bots agree with full-sight Stockfish 34\% of the time, the same as ours, and play the same
+against anyone. Parker et al.; Obscuro's own ablations (53.3, 53.3, 58.0, 70.2 vs 81.9).}
 
-\subsection{Weighted roots in the PCFR+ game}
-\todo{docs/experiments/weighted-pcfr.md: 77-0-43 vs unweighted, 39-2-79 vs v4.}
+% ===========================================================================
+\section{Why the bot loses: 150 arena games replayed}
+\plan{One and a quarter pages. Finding first: every one of the 63 losses (83--4--63;
+reconcile with 82--4--64 in docs/greek-gift/king.md) ends with the king taken by an unseen
+piece. In 24 of the 26 losses to lower-rated bots a safe move existed (fix the 15 + 8
+count). The belief knew: true board in the set at 87\% of the 40 fatal king moves; the
+chosen move lost the king in a median 12\% of the weight, the safest alternative in 0.1\%;
+least risky move chosen 15\% of the time. The risk estimate under-predicts in the tail
+(3--10\% bucket died 15\%, $>$10\% died 22\%; give bucket counts). The exchange rate: the
+value prices a lost king like a lost position and Stockfish scores a rook down as hopeless,
+so a 12\% death is cheap beside +0.3. The material goes first: 9.3 points a game to unseen
+captures (541 in 150 games) vs the leader's 7.8; the gap is quiet moves (0.63 vs 0.22
+pieces a game moved onto an unseen attack; 1.39 vs 0.51 left undefended under one);
+captures into the fog cost both 4.7 and pay back. Note which replay set each number comes
+from.}
 
-\subsection{The belief net}
-\todo{docs/report\_notes.md: 41.3\% without the floor, 54.4\% with it over 240 games; offline belief quality table.}
-
-\subsection{Search and aggregation variants}
-\todo{APPROACHES.md sections 1--7: full Obscuro search, breadth, CVaR, uniform risk, exact risk, model boosts, time.}
-
-\subsection{King safety and material pricing}
-\todo{APPROACHES.md sections 8--17: empirical hazard, recalibration, king price, safe-first rule, material hazard; the Greek Gift study.}
-
-\subsection{Switch experiments at 1,000 games}
-\todo{results/big: capture bonus, hang penalty, ambush credit, guard, fog08.}
-
-% ---------------------------------------------------------------------------
-\section{Ablations}
-\todo{Table: each component on and off, opponent, time control, W-D-L, score $\pm$ SE, difference from control in standard errors. Include the leader's version history as an external ablation if it stays in.}
+% ===========================================================================
+\section{Fixes that could not work, and the one that did}
+\plan{One and a half pages with Table 2 and Figure 2. Two hypotheses the replays raise,
+each tested and rejected; then the belief net.}
 
 \begin{table}[h]
 \centering
-\caption{Component ablations. \todo{fill}}
-\begin{tabular}{llrrr}
+\caption{Changes tested against the frozen Stockfish bot. Score counts a draw as half;
+SE is the binomial standard error. Rows under the detection floor of Section~4 are marked.}
+\begin{tabular}{llrrl}
 \toprule
-Configuration & Opponent & W--D--L & Score $\pm$ SE & $\Delta$ vs control (SE) \\
+Change & Clock & Games & Score $\pm$ SE & Reading \\
 \midrule
-\todo{} & & & & \\
+Control (no change) & 60+1 & 150 & $0.46 \pm 0.04$ & baseline \\
+384 scored positions instead of 64 & 36+0.4 / 180+2 & 18 / 10 & 0.25 / 0.40 & short matches \\
+CVaR aggregation & 180+2 & 14 & 0.36 & short match \\
+Exact king risk over the full set & 180+2 & 13 & 0.54 & short match \\
+Empirical king hazard & 180+2 & 87 & $0.49 \pm 0.05$ & parity \\
+Lost king priced $5\times$ a lost position & 60+1 & 64 & $0.41 \pm 0.06$ & parity to worse \\
+Safe move whenever one exists & 60+1 & 33 & $0.41 \pm 0.09$ & stopped \\
+Material left to unseen attackers priced & 60+1 & 150 & $0.43 \pm 0.04$ & parity \\
+Capture bonus / hang penalty / ambush credit & 36+0.4 & 1000 each & 0.51 / 0.50 / 0.49 & within 1 SE of self-match \\
+Belief net, no floor & 36+0.4 & 120 & $0.41 \pm 0.04$ & worse \\
+Belief net, floor 5:1 (live) & 36+0.4 & 240 & $0.54 \pm 0.03$ & likely better, not shown \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-% ---------------------------------------------------------------------------
-\section{Statistical method}
-\todo{Binomial standard error, 95\% intervals, p-values against 0.5, Elo conversion, the self-match baseline (51.5\% over 1,000 games), both listing orders, controls, why a 3-point effect needs about 2,200 games, the overloaded-machine lesson.}
+\subsection{Charging more for the king does not help}
+\plan{Hypothesis: the bot walks into attacks because they are priced too low. Tests:
+exact risk, empirical hazard (fitted on accepted moves, under-predicts 4--10$\times$ on
+rejected ones), $5\times$ price, safe-first rule (no zero-risk move at 18 of 19 fatal
+decisions against this opponent), material price (mechanism worked: 10.0 $\to$ 8.9 points a
+game; score unmoved), breadth and CVaR (ESS of the weights 1--50; pessimism over nature
+favours passive moves). Why: at the fatal decisions the opponent leads by 8 points on
+average; 24 of 28 losses were below $-0.5$ six moves earlier, as were 16 of 20 of the
+control's. The price is charged after the game is lost.}
 
-% ---------------------------------------------------------------------------
-\section{Analysis of losses}
-\todo{Every loss is a king taken by an unseen piece; the belief's calibration at the fatal decisions; the material leak; what the leader does differently. Figure: loss anatomy (figures/losses.pdf).}
+\subsection{Sharpening the belief does not help}
+\plan{Hypothesis: the weights put too little on the position where the attacker stands.
+Tests: boosts on checks and captures (truth stays at 2.0$\times$ uniform); a model of the
+opponent as blind to our pieces (fits 4{,}783 real moves worse, 1.17$\times$ vs
+2.05$\times$: the opponents play as if they see our pieces); attacked weight 6 $\to$ 1 and a
+threat weight (18 of 1{,}393 decisions change, about 1\%). Why: the belief is calibrated
+on average; the tail where the attacker sits carries 2\% of the weight and no reweighting
+of a one-ply model moves it an order of magnitude.}
 
-% ---------------------------------------------------------------------------
+\subsection{The belief net}
+\plan{Alone it equals the opponent model (mean P(true) 0.177 vs 0.191 on 946 arena
+decisions); multiplied in at $\tau=0.3$, 0.233; at $\tau=0.5$ the log-score falls because
+the per-square odds are multiplied as if independent and the product is overconfident.
+Without the floor the weights sharpen until the search sees a third as many distinct
+positions (ESS 0.022 vs 0.050 of the set) and the bot loses 48--3--69 (0.41, $p=0.049$);
+with the floor at 5:1, 124--13--103 (0.54; the floor's effect is 2.4 SE, the gain over the
+control 0.8 SE). The king-attack tail is unchanged (13.5\%): the gain is in ordinary
+decisions. Figure 2.}
+
+\begin{figure}[h]
+\centering
+\input{figures/belief_ablation}
+\caption{Left: weight given to the true position under each weighting, 946 arena
+decisions. Right: effective sample size as a share of the set, 4{,}665 local decisions,
+with the match score of the two settings that were played.}
+\end{figure}
+
+% ===========================================================================
+\section{The leader as an external ablation}
+\plan{Half a page. Greek Gift's replays are consistent with this architecture (slow mode
+at exactly 1{,}000 positions counted our way; engine-class evaluator; view-keyed book; no
+blindness model). What differs: a zero-risk move whenever one exists at 97\% of decisions
+(ours 93\%); king onto an attacked square 1.1\% of king moves (ours 6.1\%); 17 of our 54
+losses to it had a zero-risk move, 1 of its 11. Its 33 versions over 17{,}314 games as a
+list: book and clock rule 0.58 $\to$ 0.66; draining the clock 0.66 $\to$ 0.77; material
+discipline 0.74 $\to$ 0.83; safe-first rule 0.83 $\to$ 0.89; nothing since. Against the
+staff bot it scored 0.25, 0.65, 0.82, 0.82, 0.82, 0.91 across those versions; ours 0.44.
+The candidate built in that order scored 0.897 against the frozen earlier bot vs the
+control's 0.847 (150 games each, 1.3 SE, suggestive); uploading an untested bot costs
+rating, so it was not uploaded.}
+
+% ===========================================================================
 \section{Conclusion}
-\todo{What moved the score (Stockfish, the opponent-model weights), what did not (everything routed through risk aggregation or the belief weights alone), and what we would build next.}
+\plan{Half a page. What raised the score: a strong evaluator over sampled positions, a
+quantal-response opponent model as the weights, the full exact set. What did not: an
+equilibrium over a depth-limited subgame, and every fix applied at the fatal move. Course
+ideas that did work, named with their number: the information set as the state; Bayesian
+weights; calibration as the diagnostic that located the problem; effective sample size as
+the diagnostic for overconfident marginals. Next: a per-opponent model from the public
+replays, and the arena-only tests.}
 
-% ---------------------------------------------------------------------------
+% ===========================================================================
 \bibliographystyle{plain}
 \bibliography{refs}
 
 \appendix
-\section{Reproducing the experiments}
-\todo{Commands: uv sync, uv run pytest, tools/tournament.py, tools/package.py; where the replays and logs live.}
+\section{Individual contributions and AI statement}
+
+\paragraph{Ernesto Gomez} set up the repository and the way the team worked in it: the
+bot protocol wrapper, the local tournament runner with its paused-opponent rule and later
+its parallel games, the packaging script that builds the upload and smoke-tests it, and the
+test suite. He wrote the first Obscuro bot, the belief set with a depth-2 subgame solved by
+PCFR+, which became arena version 2. After version 4 he ran the experimental line of work
+in a second bot, \texttt{eBotI}, kept behind environment switches so that every variant
+could be played against a frozen copy of v4 with a control: a reimplementation of
+Obscuro's full search (KLUSS roots, one-sided GT-CFR, PCFR+ with the resolve and
+maxmargin gadgets, purification), first in Python and then with the tree inside the C++
+helper; the breadth, CVaR and uniform-risk aggregations; exact king risk and a one-ply
+trap check over the whole set; the opponent-model boosts; the empirical king hazard; the
+risk price; the two-ply fog-aware value; the safe-first rule; the material hazard; the
+opening book; and the reserve clock rule. He built the arena-analysis scripts in
+\texttt{tools/arena} and used them for the replay studies in Section~6: the anatomy of
+the losses, the calibration of the belief at the fatal decisions, the material leak, the
+opponent-model likelihood test, and the study of the leader's replays and of its version
+history. He wrote the literature survey, kept \texttt{APPROACHES.md} as the record of what
+was tried and why it failed, packaged the unuploaded candidate, and reviewed and merged the
+teammates' pull requests. \textcolor{red}{[AI statement for this work: the eBotI
+experiments, the arena scripts and the studies were carried out in Claude Code sessions;
+say what the AI wrote and what you decided.]}
+
+\paragraph{Sammy Krem} \textcolor{red}{[to write: clock and fallback fixes to v2, the
+Stockfish search (v3), the opponent-model weights and the C++ position-set helper (v4),
+the engine pool and build script, the frozen version bots and their tests, the belief net
+(v5) and its tooling, the 1{,}000-game switch experiments, the upload decisions.]}
+
+\paragraph{Kevin Cheng} \textcolor{red}{[to write: the two PCFR+ hybrids, Stockfish
+depth-1 leaves and posterior root weights, with their controls and the two experiment
+reports.]}
+
+\paragraph{Daeho Lee} \textcolor{red}{[to write.]}
+
+\subsection*{AI statement}
+\textcolor{red}{[Written by the team. Per version and experiment, what the AI wrote and
+what people decided. Source for v5: docs/report\_notes.md, section ``What the AI did and
+what people did on version 5''.]}
 
 \end{document}

@@ -1,0 +1,29 @@
+% Offline belief quality by weighting (tools/belief/eval_prior.py): 946 arena decisions
+% from 30 games (left) and the effective sample size on 4,665 local decisions (right).
+% Numbers from docs/report_notes.md. \input from main.tex; needs pgfplots.
+\begin{tikzpicture}
+\begin{axis}[
+  name=left, width=0.5\textwidth, height=5.2cm, ybar, bar width=9pt,
+  ymin=0.10, ymax=0.26, ylabel={mean $P(\text{true position})$}, ylabel style={font=\small},
+  symbolic x coords={uniform, model, net, $\tau{=}0.15$, $\tau{=}0.3$, $\tau{=}0.5$, $\tau{=}0.3$ floor},
+  xtick=data, x tick label style={rotate=35, anchor=east, font=\scriptsize},
+  tick label style={font=\scriptsize}, title={arena replays, 946 decisions}, title style={font=\small},
+  nodes near coords, nodes near coords style={font=\tiny, /pgf/number format/.cd, fixed, precision=3},
+  enlarge x limits=0.1]
+  \addplot[fill=black!25, draw=black!60] coordinates {
+    (uniform,0.133) (model,0.191) (net,0.177) ($\tau{=}0.15$,0.216) ($\tau{=}0.3$,0.233) ($\tau{=}0.5$,0.245) ($\tau{=}0.3$ floor,0.211)};
+\end{axis}
+\begin{axis}[
+  at={(left.east)}, anchor=west, xshift=16mm,
+  width=0.5\textwidth, height=5.2cm, ybar, bar width=9pt, ymode=log, log origin=infty,
+  ymin=0.008, ymax=1.5, ylabel={ESS / set size}, ylabel style={font=\small},
+  symbolic x coords={uniform, model, net, $\tau{=}0.15$, $\tau{=}0.3$, $\tau{=}0.5$, $\tau{=}0.3$ floor},
+  xtick=data, x tick label style={rotate=35, anchor=east, font=\scriptsize},
+  tick label style={font=\scriptsize}, title={local replays, 4{,}665 decisions; labels = match score vs v4}, title style={font=\small},
+  enlarge x limits=0.1]
+  \addplot[fill=black!25, draw=black!60] coordinates {
+    (uniform,1.00) (model,0.050) (net,0.29) ($\tau{=}0.15$,0.035) ($\tau{=}0.3$,0.022) ($\tau{=}0.5$,0.013) ($\tau{=}0.3$ floor,0.041)};
+  \node[font=\tiny, anchor=south, yshift=1pt] at (axis cs:$\tau{=}0.3$,0.022) {41\%};
+  \node[font=\tiny, anchor=south, yshift=1pt] at (axis cs:$\tau{=}0.3$ floor,0.041) {54\%};
+\end{axis}
+\end{tikzpicture}

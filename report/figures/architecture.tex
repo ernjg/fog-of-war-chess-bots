@@ -1,0 +1,22 @@
+% One move of the bot. \input from main.tex; needs tikz with arrows.meta and positioning.
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, inner sep=5pt, font=\small},
+  lbl/.style={font=\scriptsize, align=center},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  node distance=6mm and 8mm]
+  \node[box] (obs) {observation\\64 squares};
+  \node[box, right=of obs] (set) {position set\\every consistent position\\(C++, $\le 200{,}000$)};
+  \node[box, right=of set] (w) {weights\\opponent model $\times$ belief net};
+  \node[box, right=of w] (sf) {Stockfish\\64 of 256 drawn states\\MultiPV, depth $\le 12$};
+  \node[box, right=of sf] (mv) {move\\$\max\,[-\text{risk} + (1-\text{risk})\,\text{mean}]$};
+  \draw[arr] (obs) -- (set);
+  \draw[arr] (set) -- (w);
+  \draw[arr] (w) -- (sf);
+  \draw[arr] (sf) -- (mv);
+  \node[box, below=of sf, dashed] (pcfr) {fallback: depth-2 game\\solved by PCFR+};
+  \draw[arr, dashed] (w.south) |- (pcfr.west);
+  \draw[arr, dashed] (pcfr.east) -| (mv.south);
+  \node[lbl, below=1mm of set] {\emph{what is possible}};
+  \node[lbl, below=1mm of w] {\emph{what is likely}};
+  \node[lbl, above=1mm of sf] {\emph{what to play}};
+\end{tikzpicture}
