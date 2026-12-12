@@ -103,6 +103,17 @@ the information set of the extensive-form game. Number: the true position is in 
 42\% of decisions with a Python set of 800, 93\% with the full set (2{,}675 replayed arena
 decisions).}
 
+% Added 2026-12-12 (Sammy): the alternatives tried for this component.
+We considered two representations of the set. The first is a bounded sample. The set is
+held in Python and capped at 1{,}500 positions, and it is subsampled whenever more positions
+are consistent with the observations. A sample is cheap to maintain, but the true position
+can be lost at any subsampling step, and every later filtering step then operates on a set
+that does not contain it. The second representation is exhaustive. A C++ helper enumerates
+every position consistent with the observation history, up to the cap of 200{,}000, and the
+Python sample remains only as the fallback when the helper is unavailable. On 2{,}675
+replayed arena decisions the true position was in a Python set of 800 at 42\% of decisions
+and in the exhaustive set at 93\%. We tested no further variant of this component.
+
 \subsection{Weights: which positions are likely}
 \plan{Opponent model: Stockfish depth 1 on each parent position, softmax at temperature
 0.06 mixed 80/20 with uniform, Bayes update $w(\text{child}) \propto \sum
@@ -117,6 +128,49 @@ $(1-m)+m\,e^{\tau(s-s_{\max})}$, $\tau=0.3$, $m=0.8$ (no position loses more tha
 applied per turn on top of the carried weights. 2 ms in NumPy. Planning against a belief
 learned from data in which the hidden state is known.}
 
+% Added 2026-12-12 (Sammy): the alternatives tried for this component.
+We evaluated three ways of assigning probability to the positions in the set. The baseline
+is the uniform distribution, under which every consistent position counts equally. The
+second is a model of the opponent's move choice. Each parent position is searched by
+Stockfish to depth 1, the scores define a softmax policy over the opponent's moves, and the
+weight of a position follows by Bayes' rule from the probability that this policy gives to
+the hidden move that produced it. The third multiplies those weights by a factor from a
+convolutional network, trained on public replays to predict the opponent's piece on each
+hidden square.
+
+Three changes to the opponent model did not improve it. Raising the probability of checks
+and captures left its fit to observed play at about 2.0 times uniform. A model in which
+the opponent chooses its move without seeing our pieces fit 4{,}783 observed moves worse
+than the standard model (1.17 against 2.05 times uniform). Lowering the weight on positions
+in which our king is attacked from 6 to 1, together with an added weight on threats,
+changed the chosen move at 18 of 1{,}393 decisions.
+
+The network factor requires a lower bound. Without one the weights concentrate on few
+positions, and the bot scored 0.41 over 120 games against the same bot without the network
+(48 wins, 3 draws, 69 losses). With the factor bounded so that no position loses more than
+5 to 1, it scored 0.54 over 240 games (124 wins, 13 draws, 103 losses). A temperature of
+0.5 in place of 0.3 lowered the log-score of the true position.
+
+We also trained a second network that receives the current set of possible positions as
+input, and derived from it a scorer of whole boards. With that scorer in place of the first
+network's factor, the bot scored 0.449 over 400 games at 36+0.4 against the bot that uses
+the opponent model alone (174 wins, 11 draws, 215 losses, 95\% interval 0.401 to 0.497).
+Training on twice the data lowered the held-out loss per square from 0.2816 to 0.2704.
+That model was not played.
+
+% Added 2026-12-12 (Sammy): proposed fourth component. It overlaps the note under the decision.
+\subsection{Scoring a position}
+Each position in the set needs a value for every one of our moves. We compared two
+evaluators. The first is static. It sums material, adds 0.05 for each visible square and
+maps the total $x$ to $\tanh(x/5)$. It needs no engine and sees no tactics. The second is
+Stockfish with MultiPV, run to depth 12 by two engine processes on up to 64 positions of
+the set, with a centipawn score $c$ mapped to $\tanh(c/600)$. Once the positions carry
+weights, the 64 are the heaviest of 256 drawn by weight. The same substitution inside the
+depth-two equilibrium game, Stockfish at depth 1 at the leaves in place of the static
+evaluator, won 113 of 120 games against the static version and lost 7 (Section~5). Scoring
+384 positions in place of 64 reached 0.25 and 0.40 in matches of 18 and 10 games, which
+is too few to separate it from the control (Table~2).
+
 \subsection{The decision}
 \plan{256 positions drawn by weight; each classified (legal / loses the king / Fog-only
 castling); the 64 heaviest searched with MultiPV to depth 12 by two engines sharing the
@@ -128,6 +182,25 @@ losses match realised ones). Fog corrections (stalemate loses, castling out of c
 $\min(\text{rem}/30+0.8\,\text{inc}, \text{rem}/5)$ with the belief update charged to the
 move. Define the value scale once: $-1$ lost, $+1$ won.}
 
+% Added 2026-12-12 (Sammy): the alternatives tried for this component.
+Given the positions, their weights and their values, the move can be chosen in two ways.
+The first treats the choice as a game. The positions are the chance outcomes of a depth-two
+imperfect-information game, and the move comes from the strategy that predictive regret
+matching$^+$ computes for it (next subsection). The second treats the choice as a decision
+under a fixed belief. Each move receives the mean of its values over the scored positions,
+and a move that leaves our king capturable in a share $r$ of the belief is valued at $-r$
+plus $(1-r)$ times that mean. In its first form the rule counted every position once, or
+six times if our king is attacked in it. In its second form the weights of the belief
+enter both the mean and the risk.
+
+We tested seven changes to the second rule that price risk differently: the exact king
+risk over the full set, an empirical king hazard, a lost king priced at five times a lost
+position, a rule that plays a safe move whenever one exists, a price on material left to
+unseen attackers, a wider set of scored positions, and CVaR aggregation. None raised the
+score against the unchanged rule (Table~2 and Section~7.1). A capture bonus, a penalty for
+hanging pieces and a credit for ambushes scored 0.51, 0.50 and 0.49 over 1{,}000 games
+each, which is within one standard error of the self-match.
+
 \subsection{The equilibrium alternative}
 \plan{The depth-two game: up to 200 positions as chance outcomes, one information set for
 us, opponent information sets keyed by its observation and legal replies, leaves
@@ -135,6 +208,59 @@ $\tanh((\text{material}+0.05\,\text{visible})/5)$, alternating predictive regret
 matching$^+$, last iterate, Nash gap of the subgame below $10^{-3}$. This was the first
 bot's search and remains the fallback when Stockfish is absent; Section~5 is about why it
 is not the main line.}
+
+% Added 2026-12-12 (Sammy): the alternatives tried for this component.
+This game was the complete search of our first bot. It remains the fallback of every later
+one when Stockfish is unavailable. We made three attempts to restore an equilibrium search
+as the main line, each closer to Obscuro: Stockfish depth-1 values at the leaves of this
+game, posterior weights on its roots, and a reimplementation of Obscuro's full pipeline.
+Each beat its own control and lost to the expected-value rule (Section~5).
+
+% Added 2026-12-12 (Sammy): the uploaded versions and the components each one uses.
+\subsection{The uploaded versions}
+Four configurations of these components were uploaded to the arena. Each one answers a
+limitation measured in the one before it. We refer to them by their arena version numbers,
+and Table~1 gives the arena record of each.
+
+\paragraph{Version 2 (November 11).} The first bot is a reduced form of Obscuro. It keeps a
+sample of at most 1{,}500 positions with uniform weights, scores them with the static
+evaluator, and takes its move from the depth-two game solved by predictive regret
+matching$^+$. Its limitation is the evaluator. Material and visibility cannot see a tactic,
+and a two-ply game with such leaves cannot find one either.
+
+\paragraph{Version 3 (November 13).} This version replaces the search by Stockfish on up to
+64 positions and the risk-adjusted mean. The substitution gives up little of the
+game-theoretic structure. In the depth-two game the opponent always sees its own pieces, so
+it can tell our possible positions apart, and the equilibrium search already treats it as
+knowing the true position. The only thing that search hides from the opponent is our next
+move. Stockfish shows it that move as well and otherwise solves the same problem at greater
+depth with a real evaluation. Inside the depth-two game the same change of evaluator won
+113 of 120 games. The set and the uniform weights are those of version 2.
+
+\paragraph{Version 4 (November 14).} Two limitations of version 3 lie in the belief. The
+first is the size of the set. The Python update costs about one millisecond per position on
+the development machine and four to five times that in the arena, so the set holds a few
+hundred positions and must sample. With a Python set of 800 the true position was in the
+set at 42\% of decisions. The same update in C++ costs a few microseconds per position,
+which makes the exhaustive set affordable and raises that share to 93\%. The second is the
+uniform weighting, which amounts to assuming that the opponent plays its unseen moves at
+random. In one arena game the bot recaptured with a knight and lost it to the queen. The
+opponent had prepared this with two natural hidden moves, and under uniform weights each
+counted as one move among thirty. The opponent model replaces that assumption by a policy,
+and it makes the move actually played 2.05 times as likely as uniform on 4{,}783 arena
+moves. Stockfish scores the 64 heaviest positions, and the risk-adjusted mean is taken
+under the weights.
+
+\paragraph{Version 5 (November 28).} The opponent model judges hidden moves as ordinary
+chess would, as if the opponent saw the whole board, and it describes good play in general,
+not the opponents in the arena. Replays showed that every recent loss ended with our king
+captured by a piece we had not seen, which pointed at the belief and not at the search. The
+arena's public replays record the true board at every move, so the location of hidden
+pieces can be learned directly from the opponents we face. Version 5 adds the convolutional
+network trained on those replays as a bounded factor on the weights of version 4. It scored
+0.54 over 240 games against version 4 (124 wins, 13 draws, 103 losses). The king-attack
+tail was unchanged, so the gain comes from ordinary decisions. All other components are
+those of version 4.
 
 \begin{table}[h]
 \centering
@@ -316,10 +442,30 @@ teammates' pull requests. \textcolor{red}{[AI statement for this work: the eBotI
 experiments, the arena scripts and the studies were carried out in Claude Code sessions;
 say what the AI wrote and what you decided.]}
 
-\paragraph{Sammy Krem} \textcolor{red}{[to write: clock and fallback fixes to v2, the
-Stockfish search (v3), the opponent-model weights and the C++ position-set helper (v4),
-the engine pool and build script, the frozen version bots and their tests, the belief net
-(v5) and its tooling, the 1{,}000-game switch experiments, the upload decisions.]}
+\paragraph{Sammy Krem} built the Stockfish line of the bot, which became arena versions 3,
+4 and 5. He began with two fixes to version 2. The belief update is charged to the move's
+time budget and an internal error no longer ends the game, and the bot avoids repeating
+moves when it is ahead. For versions 3 and 4 he built the pool of Stockfish engines with a
+deadline on every wait, the script that compiles Stockfish in the arena's build step, the
+search that scores our moves over the belief and chooses by the risk-adjusted mean, the
+opponent-model weights, and the C++ helper that keeps every possible position, with tests
+that compare the helper against the referee and against the Python set. He froze each
+uploaded version as a bot of its own, with checksums and a test that a frozen bot loads
+only its own code, so that every later change had a fixed opponent. After version 4 he
+added eight switches to the Stockfish search, among them a hang penalty, a credit for
+unseen attacks on the king and a style network trained on the leader's public games. The
+capture bonus, the hang penalty and the ambush credit of Table~2 were each played for
+1{,}000 games against the frozen bot, and none was adopted. For version 5 he built the
+belief net and its tooling: the download of public replays, the dataset, the training and
+export scripts, the offline evaluation against the true boards, the integration into the
+C++ helper, and the matches that led to the bound on the net's factor. After version 5 he
+tested a second network that is shown the position set and a scorer of whole boards, which
+did not beat version 4. He made the upload decision for each version. This work was carried
+out in Claude Code sessions. The AI wrote the code, ran the development matches and drafted
+the documentation. He set the goal of each step, chose among the options the AI proposed,
+reviewed the results at each stage, ran the long switch experiments, and decided on every
+upload. \textcolor{red}{[Sammy to confirm this split for versions 3 and 4. The record for
+version 5 is in docs/report\_notes.md.]}
 
 \paragraph{Kevin Cheng} \textcolor{red}{[to write: the two PCFR+ hybrids, Stockfish
 depth-1 leaves and posterior root weights, with their controls and the two experiment
