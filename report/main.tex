@@ -21,12 +21,12 @@
 
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
-\title{Fog of War Chess: \todo{bot name/team?/title}\\
+\title{Fog of War Chess: \todo{bot name/team?/title}
   \large 6.7980 Topics in Multiagent Learning, Fall 2026 \\ Final Project Report: Team Magnus Monte Carlsen}
 \author{Ernesto Gomez \\ \texttt{ernestog@mit.edu} \and
         Sammy Krem \\ \texttt{skrem@mit.edu} \and
         Kevin Cheng \\ \texttt{kzcheng@mit.edu} \and
-        Daeho Lee \\ \texttt{KERBEROS@mit.edu}
+        Daeho Lee \\ \texttt{daeho0\_0@mit.edu}
         }
 \date{December XX, 2026}
 
@@ -39,38 +39,18 @@
 \section{Introduction}
 
 Our project was a bot for the Fog of War chess arena.\footnote{\url{https://www.mit.edu/~6.7980/fow/}}
-We started from Obscuro~\cite{zhang2026obscuro} and set out to answer one question about it: how much of its strength comes from the
-game-theoretic search, and how much from keeping an exact set of possible positions and
-evaluating them well. Obscuro's own ablations hint that the evaluator matters more, but
-they were run against adaptive opponents, and the arena is a pool of fixed bots. So we
-built the exact position set, then the equilibrium search on top of it and a plain
-expected-value policy on top of it, and let the arena and a few hundred local matches
-decide between them. Along the way we replayed every arena game we lost to learn what the
-winning design still gets wrong, and used the arena's public replays to learn a model of
-where opponents' hidden pieces stand.
+We started from Obscuro~\cite{zhang2026obscuro} and were inspired by the decomposition made of partially observable games. 
+%Looking to specific strategies, Obscuro's ablations suggest that the evaluator was the strongest component, however they were run against adaptive opponents, whereas our arena is a pool of fixed, although updatable, bots.
+We built a similar position set, then the equilibrium search on top of it and a plain expected-value policy on top of it, and let the arena and a few hundred local matches decide between them. Throughout the project, we reviewed our arena games (specifically losses and ties) to learn where our design was weakest. Additionally, we used the arena's public replays to train a model of where opponents' hidden pieces stand. 
 
-Playing without seeing most of the board comes down to two problems: keeping track of
-where the opponent's pieces might be, and choosing a move given that uncertainty. We
-treated them separately and built the bot around that split.
+We broke the problem of the partially observable board into two sub-problems: keeping track of where the opponent's pieces might be (a belief over possible states), and choosing a move given that uncertainty. We treated these them separately and build the bot around that split:
+\begin{itemize}
+    \item For the first problem, the bot keeps every board position consistent with what it has observed and weights each by how likely the opponent's hidden moves were. The weights come from a one-ply Stockfish model of the opponent and, in the latest bot, from a small neural network trained on public arena replays to predict where hidden pieces stand.
+    \item For the second problem, we took two primary approaches. One computes an equilibrium strategy over the possible positions, using PCFR+ on a shallow subgame and later a reimplementation of Obscuro's search. The other picks the move with the best expected Stockfish evaluation across the possible positions, counting any move that exposes the king as a loss. The second approach won every comparison we ran, and the bot built on it scores 0.55 on the arena. Arena opponents do not adapt to us, so an equilibrium's protection against exploitation is worth nothing, while the depth it costs the evaluator decides games.
+\end{itemize}
 
-For the first problem, the bot keeps every board position consistent with what it has
-observed and weights each by how likely the opponent's hidden moves were. The weights come
-from a one-ply Stockfish model of the opponent and, in the current bot, from a small neural
-network trained on public arena replays to predict where hidden pieces stand.
 
-For the second problem, we tried two approaches. One computes an equilibrium strategy over
-the possible positions, using PCFR+ on a shallow subgame and later a reimplementation of
-Obscuro's search. The other picks the move with the best expected Stockfish evaluation
-across the possible positions, counting any move that exposes the king as a loss. The
-second approach won every comparison we ran, and the bot built on it scores 0.55 on the
-arena. Arena opponents do not adapt to us, so an equilibrium's protection against
-exploitation is worth nothing, while the depth it costs the evaluator decides games.
-
-Most of our remaining losses look the same: the king is taken by a piece we never saw,
-usually after we had already lost material to pieces our belief considered unlikely. We
-tested sixteen fixes aimed at that, from reweighting the belief to charging more for king
-risk, and none changed the score. Section~3 describes the bot, Section~4 how we measured,
-Section~5 the comparison between the two approaches, Sections~6 and~7 the losses and the
+Most of our remaining losses look the same: the king is taken by a piece we never saw, usually after we had already lost material to pieces our belief considered unlikely. We tested sixteen fixes aimed at that, from reweighting the belief to charging more for king risk, and none changed the score. Section~3 describes the bot, Section~4 how we measured, Section~5 the comparison between the two approaches, Sections~6 and~7 the losses and the
 fixes, and Section~8 what the strongest bot on the arena does differently.
 
 \section{Related work}
@@ -104,15 +84,27 @@ the information set of the extensive-form game. Number: the true position is in 
 decisions).}
 
 % Added 2026-12-12 (Sammy): the alternatives tried for this component.
-We considered two representations of the set. The first is a bounded sample. The set is
-held in Python and capped at 1{,}500 positions, and it is subsampled whenever more positions
-are consistent with the observations. A sample is cheap to maintain, but the true position
-can be lost at any subsampling step, and every later filtering step then operates on a set
-that does not contain it. The second representation is exhaustive. A C++ helper enumerates
-every position consistent with the observation history, up to the cap of 200{,}000, and the
-Python sample remains only as the fallback when the helper is unavailable. On 2{,}675
-replayed arena decisions the true position was in a Python set of 800 at 42\% of decisions
-and in the exhaustive set at 93\%. We tested no further variant of this component.
+We implemented the set twice. The first implementation is in Python on the python-chess
+library. It was the natural first choice, because the starter kit and the referee use the
+same language and the same library, so the set generates moves exactly as the referee
+does. Its update costs about one millisecond per position on the development machine and
+four to five times that in the arena. At that cost the set cannot be exhaustive within a
+move's time, so it is capped at 1{,}500 positions and subsampled whenever more are
+consistent with the observations. Sampling can lose the true position. Once it is dropped,
+later filtering steps operate on a set that does not contain it, and the search plans
+against positions that are all false. A replay of 2{,}675 arena decisions measured how
+often this happens. With a Python set of 800 the true position was in the set at 42\% of
+decisions.
+
+That measurement is the reason for the second implementation. The update is simple, so the
+remedy was to make it cheap enough to keep every position. A C++ helper process performs
+the same update in a few microseconds per position, 25{,}000 positions in 60 ms on the
+development machine, and holds the set up to a cap of 200{,}000. It generates moves under
+the referee's rules. Tests compare it with the referee on 2{,}000 positions and with the
+Python set over whole games, where the two hold the same positions with the same weights
+after every ply. With the exhaustive set the true position is present at 93\% of
+decisions. The Python implementation remains as the fallback when the helper cannot be
+built or stops answering. We tested no further variant of this component.
 
 \subsection{Weights: which positions are likely}
 \plan{Opponent model: Stockfish depth 1 on each parent position, softmax at temperature
@@ -144,6 +136,43 @@ the opponent chooses its move without seeing our pieces fit 4{,}783 observed mov
 than the standard model (1.17 against 2.05 times uniform). Lowering the weight on positions
 in which our king is attacked from 6 to 1, together with an added weight on threats,
 changed the chosen move at 18 of 1{,}393 decisions.
+
+The network is a small residual convolutional network over the $8\times 8$ board. Its input
+has 56 planes, all computed from what our side has observed. The three most recent views
+are each one-hot encoded over 14 square states, which are empty, our six piece types, the
+opponent's six piece types, and hidden. That gives 42 planes. Six planes mark, for each
+square that is hidden now, the opponent piece last seen there, and one plane gives the
+number of views since then, divided by 20 and clipped at 1. One plane holds the move
+number, divided by 60 and clipped at 1, and six planes hold the number of pieces of each
+type that the opponent still has. The board is turned so that our side always plays up the
+board.
+
+The stem is a $3\times 3$ convolution with 64 channels, batch normalization and a ReLU. Six
+residual blocks follow. Each block has two $3\times 3$ convolutions of 64 channels with
+batch normalization after each, and a skip connection that is added before the final ReLU.
+A $1\times 1$ convolution maps the 64 channels to seven logits per square, one for no
+opponent piece and one for each of its six piece types. The network has 476{,}743
+parameters.
+
+The loss is the cross-entropy between the seven-way prediction and the true content of the
+square, taken over the squares hidden from us only, because the visible squares are known.
+The data are 11{,}934 public arena games with their true boards, each used from both
+sides. We held out 5\% of the games, not of the rows, so that no game contributes to both
+parts. Training ran for six epochs with AdamW on a one-cycle schedule, a peak learning rate
+of $3\times 10^{-3}$, weight decay $10^{-4}$ and batches of 1{,}024, and we kept the epoch
+with the lowest held-out loss. That model reaches 0.356 nats per hidden square and puts
+70\% of the opponent's hidden pieces on the correct square. A first model trained on the
+7{,}940 games of a single team overfit after four epochs and was weaker offline.
+
+For play, batch normalization is folded into the convolutions and the network runs in NumPy
+in about 2 ms. It is evaluated once per decision. Each position in the set then receives a
+score $s$, the sum over the hidden squares of the log-probability that the network assigns
+to what that position has on the square. With $s_{\max}$ the best score in the set, the
+factor of a position is $(1-m)+m\,e^{\tau(s-s_{\max})}$ with $\tau=0.3$ and $m=0.8$. The
+factor multiplies the opponent-model weight for the current move only. It is kept apart
+from the weights carried to the next move, so that it is never counted twice. The set
+itself is unchanged, since the network only says which of the possible positions are
+likely.
 
 The network factor requires a lower bound. Without one the weights concentrate on few
 positions, and the bot scored 0.41 over 120 games against the same bot without the network
@@ -572,11 +601,10 @@ to document in the shared repository and report.
 \paragraph{Daeho Lee} \textcolor{red}{[to write.]}
 
 \subsection*{AI statement}
-Sammy used Claude Code for bot development, and Kevin used Codex for the PCFR+
-experiments. The assistants proposed implementations, wrote code, ran development
-matches and benchmarks, analyzed results, and drafted documentation. Sammy and Kevin
-set goals, chose experiments, reviewed results, and decided what to report, with Sammy
-deciding uploads. \textcolor{red}{[Sammy to confirm the split for versions 3 and 4.
-Version 5 is documented in \texttt{docs/report\_notes.md}.]}
+We has used a combination of Claude Code and Codex to assist us in our project. 
+
+The assistants helped write code in faster languages that we were not proficient in. They wrote our test suite. Wrote the scripts necessary to organize local tournaments. Claude's research sub-agents helped us verify that our code accurately reflected the literature we referenced.
+
+
 
 \end{document}
