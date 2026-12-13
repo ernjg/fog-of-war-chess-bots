@@ -28,8 +28,7 @@
         Kevin Cheng \\ \texttt{kzcheng@mit.edu} \and
         Daeho Lee \\ \texttt{daeho0\_0@mit.edu}
         }
-\date{December XX, 2026}
-
+\date{December 13, 2026}
 \begin{document}
 \maketitle
 
@@ -491,6 +490,57 @@ positions (ESS 0.022 vs 0.050 of the set) and the bot loses 48--3--69 (0.41, $p=
 With the floor at 5:1, 124--13--103 (0.54, the floor's effect is 2.4 SE, the gain over the
 control 0.8 SE). The king-attack tail is unchanged (13.5\%): the gain is in ordinary
 decisions. Figure 2.}
+
+% Added 2026-12-12 (Sammy): results of the belief net. Its architecture is in Section 3.2.
+The network of Section~3.2 applies an idea from lecture~9 of the course, planning at
+decision time with a learned belief over hidden state. We evaluated it in two stages, first
+offline against the true boards recorded in the replays and then in matches against the
+frozen bot without it.
+
+Offline, our side of 30 arena games (946 decisions) was replayed through the belief update,
+and each weighting was scored by the weight it gives the true position. Uniform weights
+give 0.133 on average and the opponent model gives 0.191. The network alone gives 0.177, so
+by itself it does not improve on the opponent model. The product of the two at $\tau=0.3$
+gives 0.233 (Figure~2, left). The two sources are complementary. The opponent model judges
+whether a hidden move was a good move, and the network judges whether the resulting
+arrangement resembles where arena opponents keep their pieces. A first network trained on
+the 7{,}940 games of a single team overfitted after four epochs and was weaker in this
+comparison, so the network in play is the one trained on the games of every team.
+
+The temperature has a narrow useful range. From $\tau=0.3$ to $\tau=0.5$ the mean weight on
+the true position still rises, from 0.233 to 0.245, but the mean log weight falls from
+$-3.89$ to $-4.19$. The belief is then right slightly more often and wrong by much more.
+The cause is the form of the score, which sums the log probabilities of the squares as if
+they were independent. Hidden pieces are correlated, so the sum overstates the evidence,
+and a larger $\tau$ amplifies the overstatement.
+
+The first match showed a second effect of the same overconfidence. With the unbounded
+factor at $\tau=0.3$ the bot scored 0.41 over 120 games (48 wins, 3 draws, 69 losses, 95\%
+interval 0.33 to 0.50, $p=0.049$ against parity). A replay of those games located the cause
+in the effective sample size of the weights. As a share of the set, its median fell from
+0.050 under the opponent model to 0.022 (Figure~2, right). For sets of 10{,}000 positions
+or more it fell from 769 positions to 66. The search draws its 256 positions by weight, so
+it scored far fewer distinct positions. The share of decisions in which our king was in
+fact attacked while the belief put less than a fifth of its weight on attacked positions
+rose from 9.4\% to 13.9\%.
+
+The bound of Section~3.2 limits the factor to a ratio of 5 to 1 between any two positions.
+It restores most of the sample size (0.041 of the set) and lowers that share to 11.5\%. Two
+further matches of 120 games gave 0.54 and 0.55. Pooled, the bot scored 0.54 over 240 games
+(124 wins, 13 draws, 103 losses, interval 0.48 to 0.60, $p=0.16$), and the four blocks of
+60 games lie between 0.53 and 0.55. The effect of the bound is established, since the
+difference between 0.41 and 0.54 is 2.4 standard errors. The gain over the frozen bot is
+not. The interval contains parity, and the same harness gives 0.515 to a bot that plays its
+own frozen copy over 1{,}000 games (Section~4). The excess over that baseline is three
+points, or 0.8 standard errors.
+
+The network did not change the failure described in Section~6. On the arena games the share
+of king attacks that the belief underweights is 13.5\% with and without the bounded
+network. The gain is in ordinary decisions, and an attack by an unseen piece remains the
+way the bot loses. The arena does not confirm the local gain either. The bot with the
+network has the same arena score as the bot before it, 0.55, and a rating of 1765 against
+1830 at the date of the log (Table~1). The pool is not fixed, because other teams upload
+new versions, so the rating does not refute the gain.
 
 \begin{figure}[h]
 \centering
