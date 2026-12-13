@@ -41,7 +41,7 @@
 Our project was a bot for the Fog of War chess arena.\footnote{\url{https://www.mit.edu/~6.7980/fow/}}
 We started from Obscuro~\cite{zhang2026obscuro} and were inspired by the decomposition made of partially observable games. 
 %Looking to specific strategies, Obscuro's ablations suggest that the evaluator was the strongest component, however they were run against adaptive opponents, whereas our arena is a pool of fixed, although updatable, bots.
-We built a similar position set, then the equilibrium search on top of it and a plain expected-value policy on top of it, and let the arena and a few hundred local matches decide between them. Throughout the project, we reviewed our arena games (specifically losses and ties) to learn where our design was weakest. Additionally, we used the arena's public replays to train a model of where opponents' hidden pieces stand. 
+We built a similar position set, then the equilibrium search on top of it and a plain expected-value policy on top of it, and let the arena and a few hundred local matches decide between them. Throughout the project, we reviewed our arena losses to learn where our design was weakest. Additionally, we used the arena's public replays to train a model of where opponents' hidden pieces stand. 
 
 We broke the problem of the partially observable board into two sub-problems: keeping track of where the opponent's pieces might be (a belief over possible states), and choosing a move given that uncertainty. We treated these them separately and build the bot around that split:
 \begin{itemize}
@@ -50,7 +50,7 @@ We broke the problem of the partially observable board into two sub-problems: ke
 \end{itemize}
 
 
-Most of our remaining losses look the same: the king is taken by a piece we never saw, usually after we had already lost material to pieces our belief considered unlikely. We tested sixteen fixes aimed at that, from reweighting the belief to charging more for king risk, and none changed the score. Section~3 describes the bot, Section~4 how we measured, Section~5 the comparison between the two approaches, Sections~6 and~7 the losses and the
+\todo{Losses claim: match the results of Section~6 once written.} Most of our remaining losses look the same: the king is taken by a piece we never saw, usually after we had already lost material to pieces our belief considered unlikely. We tested many fixes aimed at that, from reweighting the belief to charging more for king risk, and nothing meaningfully changed the score. Section~3 describes the bot, Section~4 how we measured, Section~5 the comparison between the two approaches, Sections~6 and~7 the losses and the
 fixes, and Section~8 what the strongest bot on the arena does differently.
 
 \section{Related work}
