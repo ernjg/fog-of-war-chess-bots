@@ -328,15 +328,26 @@ ablations, the full bot scored 81.9\% against a version without the Stockfish ev
 
 \subsection{Where the games are lost}
 % Added 2026-12-13 (Sammy): written from the planning note that stood here.
-We had replayed 150 arena games of the bot with opponent model weights. Every loss ended with our king captured by a piece we couldn't see. Among the 26 losses to lower-rated bots, a safe move had existed for 24. The belief was not blind at these moments. The true board was in the set 87\% of the 40 fatal king moves. The chosen move lost the king in a median 12\%
+We had replayed 150 arena games of the bot with opponent model weights. Every loss ended with our king captured by a piece we couldn't see
+
+We replayed 150 arena games of the bot with opponent-model weights. Every loss ended with
+our king captured by a piece we could not see. Among the 26 losses to lower-rated bots, a
+safe move existed in 24. The belief was not blind at these moments. The true board was in
+the set at 87\% of the 40 fatal king moves. The chosen move lost the king in a median 12\%
 of the weight, against 0.1\% for the safest alternative, and it was the least risky move
 only 15\% of the time.
 
-We found two things that made the bot accept the risk. The risk estimate was too low in the tail. Moves rated 3 to 10\% lost the king 15\% of the time, and moves rated above 10\% lost it 22\% of the time. The value also prices a lost king like a lost position. Stockfish scores a
+Two things make the bot accept this risk. The risk estimate is too low in the tail. Moves
+rated at 3 to 10\% lost the king 15\% of the time, and moves rated above 10\% lost it 22\%
+of the time. The value also prices a lost king like a lost position. Stockfish scores a
 rook down as hopeless, so a 12\% chance of losing the king is cheap beside a gain of 0.3 on
 the rest of the belief.
 
-Material is lost before the king. The bot gives up 9.3 points a game to captures by unseen pieces, against 7.8 for the arena leader. The gap comes from quiet moves. Per game the bot moves 0.63 points onto squares under unseen attack, against 0.22, and leaves 1.39 points undefended under one, against 0.51. Captures into the fog cost both sides about 4.7 points a game and pay for themselves.
+Material is lost before the king. The bot gives up 9.3 points a game to captures by unseen
+pieces, against 7.8 for the arena leader. The gap comes from quiet moves. Per game the bot
+moves 0.63 points onto squares under unseen attack, against 0.22, and leaves 1.39 points
+undefended under one, against 0.51. Captures into the fog cost both sides about 4.7 points
+a game and pay for themselves.
 
 \subsection{Pricing the king and sharpening the belief}
 % Added 2026-12-13 (Sammy): written from the planning note that stood here.
@@ -574,12 +585,32 @@ set the objective, requested successive implementations and comparisons, reviewe
 reported results, challenged conclusions about performance and chose which experiments
 to document in the shared repository and report.
 
-\paragraph{Daeho Lee} \textcolor{red}{[to write.]}
+\paragraph{Daeho Lee} directed a separate follow-up evaluation campaign using the
+team's existing frozen v4 bot, position tracker and eBotI planner. He investigated
+additional mechanisms, including threat-biased sampling, reserving an opponent-reply
+slot for unseen king threats, and allocating extra search under a matched evaluation
+quota. He requested targeted retests on controlled fixtures and positions from local
+engine games, and directed the documentation of negative and inconclusive outcomes.
+The campaign examined whether improvements in intermediate metrics changed the
+selected move. Its tested variants remained experimental and did not advance to
+full-clock confirmation.
 
 \subsection*{AI statement}
 
-We has used a combination of Claude Code and Codex to assist us in our project. 
+We used Claude Code and Codex to assist with theoretical and conceptual modeling,
+proposing and refining hypotheses, experimental design, method implementation and
+debugging, and interpretation of findings. Assistance included scripts for
+referee-validated synthetic games and tactical fixtures, replay-data cleaning and
+reformatting, qualitative analysis of loss patterns, local evaluation, and report
+drafting and editing. For mathematical claims, AI helped explain established formulas
+and develop numerical or exhaustive checks. The report presents no original formal
+proofs. Translation was not part of the documented workflow.
 
-The assistants helped write code in faster languages that we were not proficient in. They improved our test suite when that became a minor priority in later bot development. The assistants improved the local tournament scripts to track more analytics. Claude's research sub-agents helped us verify that our code accurately reflected the literature we referenced.
+The team set the goals, chose which experiments to pursue, reviewed the results and
+made final reporting and deployment decisions. We checked AI-assisted work with
+referee-based and regression tests, Python/C++ consistency checks, frozen-bot
+comparisons, and recomputation of reported scores from replays. We checked cited
+methods and references against the original papers and limited conclusions to the
+available evidence. We take responsibility for the final text, code and claims.
 
 \end{document}
