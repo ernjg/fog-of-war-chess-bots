@@ -328,15 +328,26 @@ ablations, the full bot scored 81.9\% against a version without the Stockfish ev
 
 \subsection{Where the games are lost}
 % Added 2026-12-13 (Sammy): written from the planning note that stood here.
-We had replayed 150 arena games of the bot with opponent model weights. Every loss ended with our king captured by a piece we couldn't see. Among the 26 losses to lower-rated bots, a safe move had existed for 24. The belief was not blind at these moments. The true board was in the set 87\% of the 40 fatal king moves. The chosen move lost the king in a median 12\%
-of the weight, against 0.1\% for the safest alternative, and it was the least risky move
-only 15\% of the time.
+% Reworded 2026-12-13 (Ernesto).
+We replayed 150 arena games of the bot with opponent-model weights. Every loss ended the
+same way: our king was taken by a piece we could not see. In 24 of the 26 losses to
+lower-rated bots, a safe move was available. The belief was not the problem. The true board
+was in the set at 87\% of the 40 fatal king moves. The move we chose lost the king in 12\%
+of the belief's weight at the median, while the safest alternative lost it in 0.1\%. We
+picked the least risky move only 15\% of the time.
 
-We found two things that made the bot accept the risk. The risk estimate was too low in the tail. Moves rated 3 to 10\% lost the king 15\% of the time, and moves rated above 10\% lost it 22\% of the time. The value also prices a lost king like a lost position. Stockfish scores a
-rook down as hopeless, so a 12\% chance of losing the king is cheap beside a gain of 0.3 on
-the rest of the belief.
+Two things made the bot take that risk. First, the risk estimate is too low where it
+matters most. Moves we rated at 3 to 10\% lost the king 15\% of the time, and moves rated
+above 10\% lost it 22\% of the time. Second, the value treats a lost king like a lost
+position. Stockfish already scores a rook down as hopeless, so a 12\% chance of losing the
+king looks cheap next to a gain of 0.3 on the rest of the belief.
 
-Material is lost before the king. The bot gives up 9.3 points a game to captures by unseen pieces, against 7.8 for the arena leader. The gap comes from quiet moves. Per game the bot moves 0.63 points onto squares under unseen attack, against 0.22, and leaves 1.39 points undefended under one, against 0.51. Captures into the fog cost both sides about 4.7 points a game and pay for themselves.
+The material goes before the king does. The bot loses 9.3 points a game to captures by
+pieces it cannot see, against 7.8 for the arena leader. The difference is in quiet moves.
+Each game the bot moves 0.63 points of material onto squares attacked from the fog, against
+the leader's 0.22, and leaves 1.39 points undefended against such an attack, against 0.51.
+Captures into the fog cost both sides about 4.7 points a game and win back as much as they
+cost.
 
 \subsection{Pricing the king and sharpening the belief}
 % Added 2026-12-13 (Sammy): written from the planning note that stood here.
