@@ -446,6 +446,29 @@ decisions. Right: effective sample size as a share of the set, 4{,}665 local dec
 with the match score of the two settings that were played.}
 \end{figure}
 
+\subsection{Follow-up tests on belief and search}
+\label{sec:followup}
+The belief-net tests showed how weighting changes the positions the bot searches.
+We asked whether a better estimate or more search changed the move. We replayed
+six local games between frozen v4 and eBotI at 24+0.1, with colours
+swapped across three seeds. With 64 draws, sampling more often from positions
+with hidden king threats, then reweighting the draws, cut squared error against
+the retained belief from $8.91\times10^{-5}$ to $4.81\times10^{-5}$. Brier loss
+against the replay labels rose from 0.006791 to 0.006906. Only four of the 428
+scored decisions had an actual hidden king threat.
+
+We then tested a change to eBotI's planner. If the three selected replies
+included no hidden king threat, we reserved one slot for a reply that would
+create one. This changed which replies were considered at seven of 51 scored
+positions. Both rules chose the same move in all 11 matched comparisons with
+fixed-depth Stockfish evaluations.
+
+In a separate test on synthetic replays, two rules for choosing where to search
+an extra position had the same quota and were scored on separate reference
+positions. The revised rule tied in 23 of 24 blocks and did worse in one on the
+ordinary holdout. None of the variants advanced to a full-clock match.
+Appendix~\ref{app:followup} summarizes all nine tests.
+
 \subsection{The leader as an external ablation}
 % Added 2026-12-13 (Sammy): written from the planning note that stood here.
 The arena leader, Greek Gift, serves as an ablation we could not run ourselves. Its replays
@@ -579,12 +602,72 @@ set the objective, requested successive implementations and comparisons, reviewe
 reported results, challenged conclusions about performance and chose which experiments
 to document in the shared repository and report.
 
-\paragraph{Daeho Lee} \textcolor{red}{[to write.]}
+\paragraph{Daeho Lee} directed a separate follow-up evaluation campaign using the
+team's existing frozen v4 bot, position tracker and eBotI planner. He investigated
+additional mechanisms, including threat-biased sampling, reserving an opponent-reply
+slot for unseen king threats, and allocating extra search under a matched evaluation
+quota. He requested targeted retests on controlled fixtures and positions from local
+engine games, and directed the documentation of negative and inconclusive outcomes.
+The campaign examined whether improvements in intermediate metrics changed the
+selected move. Its tested variants remained experimental and did not advance to
+full-clock confirmation.
 
 \subsection*{AI statement}
 
 We has used a combination of Claude Code and Codex to assist us in our project. 
 
 The assistants helped write code in faster languages that we were not proficient in. They improved our test suite when that became a minor priority in later bot development. The assistants improved the local tournament scripts to track more analytics. Claude's research sub-agents helped us verify that our code accurately reflected the literature we referenced.
+
+\clearpage
+\section{Follow-up experiment summary}
+\label{app:followup}
+The tests use restricted fixtures, synthetic histories, or local game replays.
+Methods, run records, and replays are in the
+\href{https://github.com/smhgeo422/fog-of-war-chess-bots/blob/fa57975/research/report_package/README.md}{experiment archive}.
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{.23\linewidth}p{.73\linewidth}@{}}
+\toprule
+Test & Result \\
+\midrule
+P1. Threat sampling &
+Estimated risk in the retained belief more accurately at 64 draws.
+Replay Brier loss rose slightly. \\
+\addlinespace
+P2. Opponent model &
+Fit the synthetic opponents better than the one-ply engine model.
+Compared with a fixed mixture, online adaptation gave no consistent gain. \\
+\addlinespace
+P3. Hidden replies &
+Conditioning on future observations helped in a tactical fixture.
+The extra reply slot changed none of 11 matched move choices on local replays. \\
+\addlinespace
+P4. Information value &
+In a matched fixture, the more valuable observation showed fewer squares but
+revealed which escape worked. \\
+\addlinespace
+P5. Material risk &
+The model lost to a constant predictor on local replays.
+Only one noncapture in the primary comparison led to the target loss. \\
+\addlinespace
+P6. Mixed play &
+Mixing raised worst-case utility from $-1.00$ to $-0.50$ in a two-world
+matrix. The gain disappeared when both worlds shared a safe move. \\
+\addlinespace
+P7. Value correction &
+The learned correction raised squared error on both holdouts of the
+recorded-move benchmark. \\
+\addlinespace
+P8. Search allocation &
+The revised rule tied the earlier rule in 23 of 24 ordinary holdout blocks
+under the same search quota. It did worse in the other block. \\
+\addlinespace
+P9. Endgames &
+The one-turn king-and-queen versus king test found wins on known boards but
+no move that won across all possible boards in a tested group. \\
+\bottomrule
+\end{tabular}
+\end{center}
 
 \end{document}
